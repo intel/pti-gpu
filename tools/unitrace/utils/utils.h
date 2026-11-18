@@ -107,28 +107,27 @@ inline std::string GetFilePath(const std::string& filename) {
   return filename.substr(0, pos + 1);
 }
 
-inline std::string GetExecutablePath() {
+// Full path of the running executable, NUL-terminated: readlink() does not
+// terminate the buffer it fills.
+inline std::string GetExecutableFullPath() {
   char buffer[MAX_STR_SIZE] = { 0 };
 #if defined(_WIN32)
   DWORD status = GetModuleFileNameA(nullptr, buffer, MAX_STR_SIZE);
   UNITRACE_ASSERT(status > 0);
+  return std::string(buffer);
 #else
-  ssize_t status = readlink("/proc/self/exe", buffer, MAX_STR_SIZE);
+  ssize_t status = readlink("/proc/self/exe", buffer, MAX_STR_SIZE - 1);
   UNITRACE_ASSERT(status > 0);
+  return std::string(buffer, static_cast<size_t>(status));
 #endif
-  return GetFilePath(buffer);
+}
+
+inline std::string GetExecutablePath() {
+  return GetFilePath(GetExecutableFullPath());
 }
 
 inline std::string GetExecutableName() {
-  char buffer[MAX_STR_SIZE] = { 0 };
-#if defined(_WIN32)
-  DWORD status = GetModuleFileNameA(nullptr, buffer, MAX_STR_SIZE);
-  UNITRACE_ASSERT(status > 0);
-#else
-  ssize_t status = readlink("/proc/self/exe", buffer, MAX_STR_SIZE);
-  UNITRACE_ASSERT(status > 0);
-#endif
-  std::string path(buffer);
+  std::string path = GetExecutableFullPath();
   return path.substr(path.find_last_of("/\\") + 1);
 }
 

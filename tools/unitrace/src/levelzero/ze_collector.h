@@ -1543,7 +1543,13 @@ class ZeCollector {
   }
 
   void Finalize() {
-    FlushData();
+    // The data is best effort at teardown; the tracer and the global collector
+    // state below must be released even if writing it fails.
+    try {
+      FlushData();
+    } catch (const std::exception& e) {
+      std::cerr << "[WARNING] Failed to flush the collected data: " << e.what() << std::endl;
+    }
 
 #ifndef _WIN32
     // Not done on Windows: the process randomly dies inside zelTracerDestroy().

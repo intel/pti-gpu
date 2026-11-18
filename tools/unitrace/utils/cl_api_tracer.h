@@ -30,6 +30,7 @@ class ClApiTracer {
   }
 
   ClApiTracer(const ClApiTracer& that) = delete;
+  ClApiTracer& operator=(const ClApiTracer& that) = delete;
 
   ~ClApiTracer() {
     if (handle_ != nullptr) {

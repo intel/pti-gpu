@@ -46,6 +46,7 @@ class UniLogger {
   }
 
   UniLogger(const UniLogger& that) = delete;
+  UniLogger& operator=(const UniLogger& that) = delete;
 
   ~UniLogger() {
     // Close() is idempotent: if the stream was already closed early (e.g. when
@@ -67,7 +68,9 @@ class UniLogger {
       if (file_.tellp() == empty_pos_) {
         // Nothing was written: close without flushing and remove the empty file.
         file_.close();
-        std::remove(log_file_name_.c_str());
+        if (std::remove(log_file_name_.c_str()) != 0) {
+          std::cerr << "[WARNING] Failed to remove the empty file " << log_file_name_ << std::endl;
+        }
       }
       else {
         // Data was written: flush it out, then close.

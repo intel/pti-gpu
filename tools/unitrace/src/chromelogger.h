@@ -2012,49 +2012,56 @@ class ChromeLogger {
     ~ChromeLogger() {
       // Close() is idempotent: if the session was stopped it has already
       // finalized the buffers, closed the file and printed the message, so this
-      // becomes a no-op.
-      Close();
+      // becomes a no-op. A destructor is noexcept, and this one runs inside the
+      // profiled process, so an exception from the final flush must not escape.
+      try {
+        Close();
+      } catch (const std::exception& e) {
+        std::cerr << "[WARNING] Failed to finalize the trace: " << e.what() << std::endl;
+      }
     }
 
     // Finalize all buffers, write the JSON close, release the trace file and
     // print where the timeline is stored, so a stopped session's result is
     // complete on disk immediately. Idempotent (early stop and destructor).
     void Close() {
-      logger_lock_.lock();
-      if (closed_ || logger_ == nullptr) {
-        logger_lock_.unlock();
-        return;
+      {
+        std::lock_guard<std::recursive_mutex> lock(logger_lock_);
+        if (closed_ || logger_ == nullptr) {
+          return;
+        }
+        closed_ = true;
       }
-      closed_ = true;
-      logger_lock_.unlock();
 
       // Make sure any data that was buffered after the last Flush() (or if Flush() was never
       // called at all) reaches disk and the JSON is properly closed.
       Flush();
 
       std::string chrome_trace_file_name_ = logger_->GetLogFileName();
-      logger_lock_.lock();
-      if (trace_buffers_) {
-        for (auto it = trace_buffers_->begin(); it != trace_buffers_->end();) {
-          (*it)->Finalize();
-          it = trace_buffers_->erase(it);
+      bool empty = false;
+      {
+        std::lock_guard<std::recursive_mutex> lock(logger_lock_);
+        if (trace_buffers_) {
+          for (auto it = trace_buffers_->begin(); it != trace_buffers_->end();) {
+            (*it)->Finalize();
+            it = trace_buffers_->erase(it);
+          }
         }
-      }
 
 #if BUILD_WITH_OPENCL
-      if (cl_trace_buffers_) {
-        for (auto it = cl_trace_buffers_->begin(); it != cl_trace_buffers_->end();) {
-          (*it)->Finalize();
-          it = cl_trace_buffers_->erase(it);
+        if (cl_trace_buffers_) {
+          for (auto it = cl_trace_buffers_->begin(); it != cl_trace_buffers_->end();) {
+            (*it)->Finalize();
+            it = cl_trace_buffers_->erase(it);
+          }
         }
-      }
 #endif /* BUILD_WITH_OPENCL */
 
-      const bool empty = logger_->IsEmpty();
-      // Release the file so its data is durable and the handle is free even
-      // though the profiled process keeps running after a stop.
-      logger_->Close();
-      logger_lock_.unlock();
+        empty = logger_->IsEmpty();
+        // Release the file so its data is durable and the handle is free even
+        // though the profiled process keeps running after a stop.
+        logger_->Close();
+      }
 
       if (empty) {
         // no data has been logged
@@ -2074,7 +2081,7 @@ class ChromeLogger {
       if (logger_ == nullptr) {
         return;
       }
-      logger_lock_.lock();
+      std::lock_guard<std::recursive_mutex> lock(logger_lock_);
       if (!flushed_) {
         if (trace_buffers_) {
           for (auto it = trace_buffers_->begin(); it != trace_buffers_->end(); ++it) {
@@ -2106,7 +2113,6 @@ class ChromeLogger {
         }
         flushed_ = true;
       }
-      logger_lock_.unlock();
     }
 
     static void XptiLoggingCallback(EVENT_TYPE etype, const char *name, uint64_t start_ts, uint64_t end_ts) {

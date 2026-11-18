@@ -268,7 +268,13 @@ class UniTracer {
     // and survived, but the not-yet-written timing reports were lost. Flush
     // first so the reports are on disk before the risky teardown.
     if (!data_flushed_) {
-      Flush();
+      // A destructor is noexcept; the reports are best effort at this point and
+      // an exception here would take the profiled process down.
+      try {
+        Flush();
+      } catch (const std::exception& e) {
+        std::cerr << "[WARNING] Failed to write the reports: " << e.what() << std::endl;
+      }
     }
 
     if (ze_collector_ != nullptr) {
