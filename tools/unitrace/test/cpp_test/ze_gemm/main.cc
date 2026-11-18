@@ -14,6 +14,12 @@
 
 #include "utils/ze_utils.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 #define ALIGN 64
 
 #define A_VALUE 0.128f
@@ -27,6 +33,31 @@ static void RequireSuccess(ze_result_t status, const char* operation) {
     std::cerr << "[ERROR] " << operation << " failed: " << status << std::endl;
     std::_Exit(1);
   }
+}
+
+// zeCommandListAppendLaunchKernelWithArguments and ze_group_size_t are Level Zero spec
+// v1.14+. They are not taken from the headers, and the function is not linked: it is looked
+// up at run time in the loader, so the test also builds and runs with older Level Zero.
+struct GroupSize {  // same layout as ze_group_size_t
+  uint32_t x;
+  uint32_t y;
+  uint32_t z;
+};
+
+typedef ze_result_t (ZE_APICALL *LaunchKernelWithArgumentsFn)(
+    ze_command_list_handle_t, ze_kernel_handle_t, const ze_group_count_t, const GroupSize,
+    void**, const void*, ze_event_handle_t, uint32_t, ze_event_handle_t*);
+
+// nullptr if the loader does not provide the function.
+static LaunchKernelWithArgumentsFn GetLaunchKernelWithArguments() {
+  const char* name = "zeCommandListAppendLaunchKernelWithArguments";
+#if defined(_WIN32)
+  HMODULE loader = GetModuleHandleA("ze_loader.dll");  // already loaded, no search
+  return (loader == nullptr) ? nullptr :
+      reinterpret_cast<LaunchKernelWithArgumentsFn>(GetProcAddress(loader, name));
+#else
+  return reinterpret_cast<LaunchKernelWithArgumentsFn>(dlsym(RTLD_DEFAULT, name));
+#endif
 }
 
 static float Check(const std::vector<float>& a, float value) {
@@ -72,13 +103,21 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
   status = zeMemAllocDevice(context, &alloc_desc, size * size * sizeof(float),
                             ALIGN, device, &dev_c);
 
-  status = zeKernelSetGroupSize(
-      kernel, group_size[0], group_size[1], group_size[2]);
+  // ZE_GEMM_LAUNCH_WITH_ARGUMENTS=1: pass the group size and the arguments with the launch
+  // (zeCommandListAppendLaunchKernelWithArguments), without zeKernelSetGroupSize, as the
+  // OpenMP offload runtime does.
+  const char* with_arguments_env = std::getenv("ZE_GEMM_LAUNCH_WITH_ARGUMENTS");
+  bool with_arguments = (with_arguments_env != nullptr) && (strcmp(with_arguments_env, "1") == 0);
 
-  status = zeKernelSetArgumentValue(kernel, 0, sizeof(dev_a), &dev_a);
-  status = zeKernelSetArgumentValue(kernel, 1, sizeof(dev_a), &dev_b);
-  status = zeKernelSetArgumentValue(kernel, 2, sizeof(dev_a), &dev_c);
-  status = zeKernelSetArgumentValue(kernel, 3, sizeof(size), &size);
+  if (!with_arguments) {
+    status = zeKernelSetGroupSize(
+        kernel, group_size[0], group_size[1], group_size[2]);
+
+    status = zeKernelSetArgumentValue(kernel, 0, sizeof(dev_a), &dev_a);
+    status = zeKernelSetArgumentValue(kernel, 1, sizeof(dev_a), &dev_b);
+    status = zeKernelSetArgumentValue(kernel, 2, sizeof(dev_a), &dev_c);
+    status = zeKernelSetArgumentValue(kernel, 3, sizeof(size), &size);
+  }
 
   ze_command_list_desc_t cmd_list_desc = {
       ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC, nullptr, 0, 0};
@@ -119,8 +158,35 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
   ze_group_count_t dim = { size / group_size[0],
                            size / group_size[1],
                            1 };
-  status = zeCommandListAppendLaunchKernel(cmd_list, kernel, &dim,
-                                           event, 0, nullptr);
+  bool launched = false;
+  if (with_arguments) {
+    LaunchKernelWithArgumentsFn launch_with_arguments = GetLaunchKernelWithArguments();
+    if (launch_with_arguments != nullptr) {
+      GroupSize sizes = { group_size[0], group_size[1], group_size[2] };
+      void* kernel_args[] = { &dev_a, &dev_b, &dev_c, &size };
+      status = launch_with_arguments(cmd_list, kernel, dim, sizes, kernel_args, nullptr, event, 0, nullptr);
+      if (status == ZE_RESULT_SUCCESS) {
+        launched = true;
+      } else if (status != ZE_RESULT_ERROR_UNSUPPORTED_FEATURE) {
+        RequireSuccess(status, "zeCommandListAppendLaunchKernelWithArguments");
+      }
+    }
+    if (!launched) {
+      // Older loader or driver: launch as usual, so the test still runs.
+      std::cout << "[INFO] zeCommandListAppendLaunchKernelWithArguments is not supported, "
+                   "launching with zeKernelSetGroupSize" << std::endl;
+      status = zeKernelSetGroupSize(
+          kernel, group_size[0], group_size[1], group_size[2]);
+      status = zeKernelSetArgumentValue(kernel, 0, sizeof(dev_a), &dev_a);
+      status = zeKernelSetArgumentValue(kernel, 1, sizeof(dev_a), &dev_b);
+      status = zeKernelSetArgumentValue(kernel, 2, sizeof(dev_a), &dev_c);
+      status = zeKernelSetArgumentValue(kernel, 3, sizeof(size), &size);
+    }
+  }
+  if (!launched) {
+    status = zeCommandListAppendLaunchKernel(cmd_list, kernel, &dim,
+                                             event, 0, nullptr);
+  }
 
   status = zeCommandListAppendBarrier(cmd_list, nullptr, 0, nullptr);
 

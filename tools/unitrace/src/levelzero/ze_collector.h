@@ -5010,6 +5010,13 @@ class ZeCollector {
       ze_command_list_append_launch_kernel_with_arguments_params_t* params,
       ze_result_t result, void* global_data, void** /* instance_data */, std::vector<uint64_t> *kids) {
     ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
+    if (result == ZE_RESULT_SUCCESS) {
+      // The group size comes with the launch rather than from zeKernelSetGroupSize (e.g. the
+      // OpenMP offload runtime), and the driver keeps it as kernel state. Record it before the
+      // command is, so the command gets the right group size and kernel command id.
+      const ze_group_size_t* gs = params->pgroupSizes;
+      UpdateKernelGroupSize(*(params->phKernel), ZeKernelGroupSize{gs->groupSizeX, gs->groupSizeY, gs->groupSizeZ});
+    }
     if ((result == ZE_RESULT_SUCCESS) && ze_instance_data.instrument_) {
         collector->AppendLaunchKernel(
           *(params->phKernel),
@@ -6192,39 +6199,43 @@ typedef struct _zex_kernel_register_file_size_exp_t {
     }
   }
 
+  static bool SameGroupSize(const ZeKernelGroupSize& a, const ZeKernelGroupSize& b) {
+    return (a.x == b.x) && (a.y == b.y) && (a.z == b.z);
+  }
+
+  // Record the group size now set on a kernel, by zeKernelSetGroupSize or by the groupSizes
+  // argument of zeCommandListAppendLaunchKernelWithArguments (the driver keeps both as kernel
+  // state). A new group size gets its own kernel command id, as the kernel name printed for a
+  // command (with its group size) is looked up by that id.
+  static void UpdateKernelGroupSize(ze_kernel_handle_t kernel, const ZeKernelGroupSize& group_size) {
+    kernel_command_properties_mutex_.lock();
+
+    auto it = active_kernel_properties_->find(kernel);
+    if ((it != active_kernel_properties_->end()) && !SameGroupSize(it->second.group_size_, group_size)) {
+      // new group size
+      it->second.group_size_ = group_size;
+      auto it2 = kernel_command_properties_->find(it->second.id_);
+      if ((it2 != kernel_command_properties_->end()) && SameGroupSize(it2->second.group_size_, group_size)) {
+        // group size was used before
+        it->second.id_ = it2->second.id_;
+      }
+      else {
+        // first time use the group size
+        it->second.id_ = UniKernelId::GetKernelId();
+        ZeKernelCommandProperties desc2 = it->second;
+        kernel_command_properties_->insert({desc2.id_, std::move(desc2)});
+      }
+    }
+
+    kernel_command_properties_mutex_.unlock();
+  }
+
   static void OnExitKernelSetGroupSize(ze_kernel_set_group_size_params_t* params, ze_result_t result,
     void* /* global_data */, void** /* instance_data */) {
     if (result == ZE_RESULT_SUCCESS) {
       if (UniController::IsCollectionEnabled()) {
-        ZeKernelGroupSize group_size{*(params->pgroupSizeX), *(params->pgroupSizeY), *(params->pgroupSizeZ)};
-        kernel_command_properties_mutex_.lock();
-
-        auto it = active_kernel_properties_->find(*(params->phKernel));
-        UNITRACE_ASSERT(it != active_kernel_properties_->end());
-        if ((it->second.group_size_.x != group_size.x) || (it->second.group_size_.y != group_size.y) ||
-          (it->second.group_size_.z != group_size.z)) {
-          // new group size
-          it->second.group_size_ = group_size;
-          auto it2 = kernel_command_properties_->find(it->second.id_);
-          if ((it2 != kernel_command_properties_->end()) &&
-            (it2->second.group_size_.x == group_size.x) &&
-            (it2->second.group_size_.y == group_size.y) &&
-            (it2->second.group_size_.z == group_size.z)) {
-            // group size was used before
-            it->second.id_ = it2->second.id_;
-          }
-          else {
-            // first time use the group size
-            it->second.id_ = UniKernelId::GetKernelId();
-            ZeKernelCommandProperties desc2 = it->second;
-            kernel_command_properties_->insert({desc2.id_, std::move(desc2)});
-          }
-        }
-        else {
-          // do nothing
-        }
-
-        kernel_command_properties_mutex_.unlock();
+        UpdateKernelGroupSize(*(params->phKernel),
+                              ZeKernelGroupSize{*(params->pgroupSizeX), *(params->pgroupSizeY), *(params->pgroupSizeZ)});
       }
     }
   }

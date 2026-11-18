@@ -10,7 +10,7 @@ if(WIN32)
   UnitraceGetLevelZeroHeaders(ze_gemm ${LEVEL_ZERO_COMMIT_ID})
 else()
   find_package(Threads REQUIRED)
-  target_link_libraries(ze_gemm PRIVATE ze_loader Threads::Threads)
+  target_link_libraries(ze_gemm PRIVATE ze_loader Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 add_custom_command(TARGET ze_gemm PRE_BUILD

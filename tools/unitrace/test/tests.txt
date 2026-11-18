@@ -310,6 +310,14 @@ scenario = -t
 [ze_gemm]
 command  = run_test.py ze_gemm
 
+# The group size is passed with the launch (zeCommandListAppendLaunchKernelWithArguments,
+# as the OpenMP offload runtime does) and zeKernelSetGroupSize is never called: the
+# kernel must still be reported with its real work-group size, not {0; 0; 0}.
+[ze_gemm_with_arguments]
+command  = ZE_GEMM_LAUNCH_WITH_ARGUMENTS=1 run_test.py -e cpp_test/ze_gemm/check_group_size.py ze_gemm 1024 1
+scenario = -d -v
+scenario = -t
+
 [ze_gemm_metric]
 command  = run_test.py ze_gemm 4096
 scenario = -k
