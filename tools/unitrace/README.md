@@ -7,7 +7,8 @@ Intel(R) GPU applications.
 
 Security properties, secure defaults and the settings that widen the tool's
 reach are described in [doc/secure_deployment.md](doc/secure_deployment.md);
-to report a vulnerability see [SECURITY.md](../../SECURITY.md).
+to report a vulnerability see [SECURITY.md](../../SECURITY.md); how one is
+handled once reported in [doc/vulnerability_handling.md](doc/vulnerability_handling.md).
 
 ## Supported Platforms
 
