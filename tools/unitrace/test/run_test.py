@@ -315,8 +315,9 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
                 for idx, new_file in enumerate(new_files):
                     new_file = os.path.join(output_dir, new_file)
                     new_file_name = ""
-                    if new_file.find("python") != -1 and new_file.find(".json") != -1:
-                        new_file_name = "_" + specific_test_case + ".json"
+                    trace_ext = os.path.splitext(new_file)[1]
+                    if new_file.find("python") != -1 and trace_ext in (".json", ".pftrace"):
+                        new_file_name = "_" + specific_test_case + trace_ext
                     else:
                         new_file_name += "_" +os.path.basename(new_file)
                     new_name = os.path.join(output_dir, "output") + scenarios.replace(" ","").replace("--", "_").replace("-", "_").replace(" ","") + new_file_name
@@ -337,8 +338,11 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
                 print(f"[INFO] Found file: {file}")
             
             if is_chrome_logging_present:
-                output_files = [str(f.relative_to(result_dir)) for f in result_dir.rglob("chrome_trace.json")]
-                print(f"[INFO] Found chrome_trace.json files: {output_files}")
+                # protobuf (.pftrace) by default, .json with --output-format json
+                output_files = [str(f.relative_to(result_dir))
+                                for pattern in ("chrome_trace.pftrace", "chrome_trace.json")
+                                for f in result_dir.rglob(pattern)]
+                print(f"[INFO] Found chrome_trace files: {output_files}")
             elif "-k" in scenario_set or "-q" in scenario_set:
                 # The metric data is the primary artifact of -k/-q. The file is
                 # metrics_<device>.csv when written by the in-process collector
@@ -406,9 +410,10 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
             output_file_full_path = os.path.join(output_result_dir_path, output_files[0])
         else:
             output_file_full_path = os.path.join(output_dir, output_files[0])
-        with open(output_file_full_path, "r") as outfile:
+        # Binary read: the default timeline trace is a protobuf .pftrace.
+        with open(output_file_full_path, "rb") as outfile:
             output_content = outfile.read()
-            if "[ERROR]" in output_content:
+            if b"[ERROR]" in output_content:
                 print(f"[ERROR] found in output file '{output_file_full_path}'.", file = sys.stderr)
                 return 1  # Indicate failure due to ERROR in output
 

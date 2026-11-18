@@ -465,8 +465,8 @@ inline constexpr CliOption kCliOptions[] = {
       .PathDir().Conflicts("--result-dir,--output"),
 #if BUILD_WITH_PERFETTO
   Opt::Value("--output-format", nullptr, "enum", "output", "format",
-        "Timeline trace format: \"json\" (Chrome trace, default) or \"protobuf\" (Perfetto)",
-        "UNITRACE_OutputFormat", IsTraceFormat, "json", "json,protobuf"),
+        "Timeline trace format: \"protobuf\" (Perfetto, default) or \"json\" (Chrome trace)",
+        "UNITRACE_OutputFormat", IsTraceFormat, "protobuf", "json,protobuf"),
 #endif /* BUILD_WITH_PERFETTO */
 
   Opt::Bool("--start-paused", nullptr, "session",
@@ -623,6 +623,17 @@ static int FinalizeParse(ArgParseState& st) {
     UniController::TemporalStop(utils::GetEnv("UNITRACE_StopSession").c_str());
     return 0;
   }
+
+#if BUILD_WITH_PERFETTO
+  // JSON timestamps are epoch microseconds in a double, too large to keep
+  // nanosecond resolution: back-to-back events can end up overlapping in the
+  // viewer. Protobuf keeps integer nanoseconds.
+  if (utils::GetEnv("UNITRACE_OutputFormat") == "json") {
+    std::cerr << "[WARNING] JSON trace timestamps have limited precision, so adjacent events may "
+                 "appear to overlap in the timeline. Consider using --output-format protobuf (the default)."
+              << std::endl;
+  }
+#endif /* BUILD_WITH_PERFETTO */
 
   if (utils::GetEnv("UNITRACE_FollowChildProcess").empty()) {
     utils::SetEnv("UNITRACE_FollowChildProcess", "1");  // default is to follow child processes

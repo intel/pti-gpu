@@ -208,7 +208,7 @@ The options can be one or more of the following:
 --chrome-no-engine-on-device                  Trace device activities without per-Level-Zero-engine-or-OpenCL-queue info.
                                               Device activities are traced per Level-Zero engine or OpenCL queue if this option is not present
 --chrome-event-buffer-size <number-of-events> Size of event buffer on host per host thread (default is -1 or unlimited)
---output-format <format>                      Timeline trace format: "json" (Chrome trace, default) or "protobuf" (Perfetto)
+--output-format <format>                      Timeline trace format: "protobuf" (Perfetto, default) or "json" (Chrome trace)
 --verbose [-v]                                Enable verbose mode to show kernel shapes
                                               Kernel shapes are always enabled in timelines for Level Zero backend
 --demangle                                    Demangle kernel names. For OpenCL backend only. Kernel names are always demangled for Level Zero backend
@@ -254,13 +254,13 @@ By default, only Level Zero tracing/profiling is enabled. To enable OpenCL traci
 
 ## View
 
-If one or more of the **--chrome-** options are used, a .json file, for example, **myapp.json** is generated (or a **.pftrace** file with **--output-format protobuf**; see [Output Format](#output-format)). You can run the **uniview.py** utility to view the data, assuming all required Python packages are installed:
+If one or more of the **--chrome-** options are used, a Perfetto **.pftrace** file, for example, **myapp.pftrace** is generated (or a **.json** file with **--output-format json**; see [Output Format](#output-format)). You can run the **uniview.py** utility to view the data, assuming all required Python packages are installed:
 
 ```sh
-python uniview.py -t <myapp.json>
+python uniview.py -t <myapp.pftrace>
 ```
 
-This utility launches the default browser and loads **myapp.json** in **https://ui.perfetto.dev/**.
+This utility launches the default browser and loads **myapp.pftrace** in **https://ui.perfetto.dev/**.
 
 ![Host-Device Timelines!](/tools/unitrace/doc/images/host-device-times.png)
 
@@ -271,10 +271,10 @@ If metric query (**--metric-query [-q]**) or metric sampling (**--metric-samplin
      ... ...
 
      [INFO] Log is stored in perf.1092793.csv
-     [INFO] Timeline is stored in testapp.1092793.json
+     [INFO] Timeline is stored in testapp.1092793.pftrace
      [INFO] Device metrics are stored in perf.metrics.1092768.csv
 
-     $ python uniview.py -t testapp.1092793.json -m perf.metrics.1092768.csv -f metrics/config/PVC/ComputeBasic.txt
+     $ python uniview.py -t testapp.1092793.pftrace -m perf.metrics.1092768.csv -f metrics/config/PVC/ComputeBasic.txt
     ```
     
 ![Performance Metrics Through Event Trace!](/tools/unitrace/doc/images/perfmetricstrace.png)
@@ -291,7 +291,7 @@ In case of stall sampling, for example:
 To view the source stall analysis report, pass the metrics file to **uniview.py**:
 
     ```sh
-    python uniview.py -t testapp.1092793.json -m ./perfstall.metrics.564289.csv
+    python uniview.py -t testapp.1092793.pftrace -m ./perfstall.metrics.564289.csv
     ```
 
 ![Stall Statistics!](/tools/unitrace/doc/images/stallstatistics.png)
@@ -305,10 +305,10 @@ Please note that **-f <config>** is not needed for viewing stall sampling report
 Only the top 10 most expensive stalls of each type are reported by default. You can change the number of top expensive stalls of each type to report using **-n** option, for example:
 
     ```sh
-    python uniview.py -t testapp.1092793.json -m ./perfstall.metrics.564289.csv -n 5
+    python uniview.py -t testapp.1092793.pftrace -m ./perfstall.metrics.564289.csv -n 5
     ```
 
-If you just want to view only the .json trace, alternatively, you can open **https://ui.perfetto.dev/** in either Google Chrome or Microsoft Edge browser and load the .json file manually. **Do NOT use chrome://tracing/**! 
+If you just want to view only the .pftrace/.json trace, alternatively, you can open **https://ui.perfetto.dev/** in either Google Chrome or Microsoft Edge browser and load the .pftrace/.json file manually. **Do NOT use chrome://tracing/**! 
 
 #### Query Trace Events
 
@@ -334,7 +334,7 @@ The **--call-logging [-c]** option traces Level Zero and/or OpenCL calls on the 
 The **--host-timing  [-h]** option outputs a Level Zero and/or OpenCL host call timing summary:
 ![Host Call Timing!](/tools/unitrace/doc/images/host-timing.png)
 
-The **--chrome-call-logging** option generates a Level Zero and/or OpenCL host .json event trace that can be viewed in **https://ui.perfetto.dev/**:
+The **--chrome-call-logging** option generates a Level Zero and/or OpenCL host .pftrace event trace that can be viewed in **https://ui.perfetto.dev/**:
 ![Host Event Trace!](/tools/unitrace/doc/images/call-logging.png)
 
 
@@ -381,7 +381,7 @@ The **--device-timeline [-t]** option outputs timestamps of each kernel instance
 
 ![Device Timeline Text!](/tools/unitrace/doc/images/device-timeline-text.png)
 
-Both **--chrome-kernel-logging** and **--chrome-device-logging** create device event trace and store it in a .json file. However, **--chrome-kernel-logging** also traces host-device interactions and dependencies in addition to device events.
+Both **--chrome-kernel-logging** and **--chrome-device-logging** create device event trace and store it in a .pftrace file. However, **--chrome-kernel-logging** also traces host-device interactions and dependencies in addition to device events.
 
 Kernel Loggging:
 
@@ -395,11 +395,14 @@ In case both **--chrome-kernel-logging** and **--chrome-device-logging** are pre
 
 ### Output Format
 
-By default the timeline trace is written as a Chrome JSON file (**chrome_trace.json** / **\<app\>.\<pid\>.json**). Use **--output-format protobuf** to emit a Perfetto protobuf trace (**.pftrace**) instead:
+By default the timeline trace is written as a Perfetto protobuf trace (**chrome_trace.pftrace** / **\<app\>.\<pid\>.pftrace**). Use **--output-format json** to emit a Chrome JSON trace (**.json**) instead:
 
 ```
-unitrace --output-format protobuf --chrome-kernel-logging <application>
+unitrace --output-format json --chrome-kernel-logging <application>
 ```
+
+> [!WARNING]
+> JSON trace timestamps are epoch microseconds stored as floating point, which cannot keep nanosecond resolution. Back-to-back events may therefore appear to overlap in the timeline. unitrace prints a warning when **--output-format json** is selected; prefer the protobuf format unless your tooling requires JSON.
 
 Both formats load in **https://ui.perfetto.dev/**, and **uniview.py -t \<file\>** works with either extension. To convert a protobuf trace to JSON for tooling that still expects JSON, use Perfetto's **traceconv** (https://perfetto.dev/docs/quickstart/traceconv):
 
@@ -408,7 +411,7 @@ traceconv json <trace>.pftrace <trace>.json
 ```
 
 > [!NOTE]
-> **--output-format protobuf** requires unitrace built with Perfetto support (**BUILD_WITH_PERFETTO=ON**, the default). If protobuf support is unavailable, the output falls back to JSON.
+> Protobuf output requires unitrace built with Perfetto support (**BUILD_WITH_PERFETTO=ON**, the default). Without it, the timeline trace is always JSON and **--output-format** is not available.
 
 ### Include and Exclude Kernels
 
@@ -519,21 +522,21 @@ The **--chrome-kmd-logging** can be used together with other options, for exampl
      $ unitrace --chrome-kmd-logging probes.bt --chrome-kernel-logging ./testapp
      ... ...
 
-     [INFO] Timeline is stored in testapp.1092793.json
+     [INFO] Timeline is stored in testapp.1092793.pftrace
      [INFO] KMD profiling data are stored in oskmd.json
     ```
 
 To view events in both the user space and kernel space, you need to merge them into a single trace: 
 
     ```sh
-     python mergetrace.py -o output.json testapp.1092793.json oskmd.json
+     python mergetrace.py -o output.pftrace testapp.1092793.pftrace oskmd.json
     ```
  
 ![KMD Logging!](/tools/unitrace/doc/images/kmd-logging.png)
 
 ### Location of Output
 
-By default, the host and device profile data are printed to the standard output, and if one or more of **--chrome-** options are present, the tracing data is written to a .json file in the current working directory.
+By default, the host and device profile data are printed to the standard output, and if one or more of **--chrome-** options are present, the tracing data is written to a .pftrace file (or .json with **--output-format json**) in the current working directory.
 
 Following flags can be used to control output destination:
 
@@ -544,14 +547,14 @@ unitrace -d -o myapp_device_timing myapp
 ```
 The device timing summary is written to file **myapp_device_timing.<pid>** instead of the standard output.
 
-#### Output .JSON Tracing Data to A Flat Directory (--output-dir-path)
-You can use the **--output-dir-path** option to specify a directory for the .json output file, for example:
+#### Output Tracing Data to A Flat Directory (--output-dir-path)
+You can use the **--output-dir-path** option to specify a directory for the trace output file, for example:
 
 ```sh
 unitrace --chrome-kernel-logging --output-dir-path /tmp/unitrace-result myapp
 ```
 
-The output .json trace file is written to **/tmp/unitrace-result** instead of the current working directory.
+The output .pftrace trace file is written to **/tmp/unitrace-result** instead of the current working directory.
 
 #### Output All Result Data to A Hierarchical Directory (--result-dir)
 The **--result-dir** option creates a new directory if it does not exist and stores all profiling data files in the directory in a hierarchical manner.
@@ -569,7 +572,7 @@ Different profiling data is stored in different files. The table below shows the
 
 | Options | File Name |
 |---------------------|-----------|
-| --chrome-*-logging (except --chrome-kmd-logging) | chrome_trace.json (or chrome_trace.pftrace with --output-format protobuf) |
+| --chrome-*-logging (except --chrome-kmd-logging) | chrome_trace.pftrace (or chrome_trace.json with --output-format json) |
 | -h | host_timing.txt |
 | -d | device_timing.txt |
 | -s | device_submission.txt |
@@ -1010,11 +1013,11 @@ If you use **-k** or **-q** or **--stall-sampling** option together with **--chr
      ... ...
 
      [INFO] Log is stored in perf.1092793.csv
-     [INFO] Timeline is stored in testapp.1092793.json
+     [INFO] Timeline is stored in testapp.1092793.pftrace
      [INFO] Device metrics are stored in perf.metrics.1092768.csv
     ```
 
-The performance metrics are stored in file **perf.metrics.1092768.csv** and the event trace is stored in the .json file. 
+The performance metrics are stored in file **perf.metrics.1092768.csv** and the event trace is stored in the .pftrace file. 
 
 Run **analyzeperfmetrics.py** in a shell window with **-q** option, for example:
 
@@ -1027,7 +1030,7 @@ The **-q** option starts a http server.
 
 If you have a .json file that contains https links generated using earlier versions of the tool, please use **-p** instead of **-q**. In this case, if no certificate and private key are provided, a self-signed certificate and private key will be generated and used.
     
-Now load the event trace .json file into https://ui.perfetto.dev:
+Now load the event trace .pftrace file into https://ui.perfetto.dev:
 
 ![Performance Metrics Through Event Trace!](/tools/unitrace/doc/images/perfmetricstrace.png)
     
@@ -1168,7 +1171,7 @@ To profile an OpenMP workload, just enable OpenMP logging as follows:
 unitrace --chrome-omp-logging <application>
 ```
 
-The trace result is written to a JSON file `<application>.<process_id>.json`.
+The trace result is written to a trace file `<application>.<process_id>.pftrace` (or `.json` with **--output-format json**).
 
 ### View Traces
 
@@ -1195,7 +1198,7 @@ mpiexec <options> unitrace ...
 
 You can also do selective rank profiling by launching the tool only on the ranks of interest.
 
-The result .json file has the rank id embedded as **<application>.<pid>.<rank>.json**.
+The result trace file has the rank id embedded as **<application>.<pid>.<rank>.pftrace**.
 
 ### Extended Support for Intel® MPI
 

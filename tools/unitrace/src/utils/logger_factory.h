@@ -15,12 +15,12 @@
 #include "utils/utils.h"
 #include "utils/unilogger.h"
 
-// JSON is the default; protobuf only when --output-format=protobuf and built in.
-// Resolved once (queried per record on the flush path); the format is fixed for
-// the process lifetime.
+// Protobuf is the default when built in; JSON only with --output-format=json (or
+// always, when built without Perfetto). Resolved once (queried per record on the
+// flush path); the format is fixed for the process lifetime.
 inline bool UseProtobufOutput() {
 #if BUILD_WITH_PERFETTO
-  static const bool use_protobuf = (utils::GetEnv("UNITRACE_OutputFormat") == "protobuf");
+  static const bool use_protobuf = (utils::GetEnv("UNITRACE_OutputFormat") != "json");
   return use_protobuf;
 #else  /* BUILD_WITH_PERFETTO */
   return false;

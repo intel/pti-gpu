@@ -178,8 +178,9 @@ static CollectorOptions ReadArgs() {
   }
 
 #if BUILD_WITH_PERFETTO
+  // Protobuf is the default; see UseProtobufOutput().
   value = utils::GetEnv("UNITRACE_OutputFormat");
-  if (value == "protobuf") {
+  if (value != "json") {
     options.protobuf_output = 1;
   }
 #endif /* BUILD_WITH_PERFETTO */

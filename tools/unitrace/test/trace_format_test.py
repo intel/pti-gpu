@@ -89,8 +89,7 @@ SCENARIOS = [
 def run_unitrace(unitrace, fmt, chrome_flags, app, app_args, out_dir):
   os.makedirs(out_dir, exist_ok=True)
   cmd = [unitrace] + list(chrome_flags)
-  if fmt == "protobuf":
-    cmd += ["--output-format", "protobuf"]
+  cmd += ["--output-format", fmt]
   cmd += ["--output-dir-path", out_dir, app] + app_args
   r = subprocess.run(cmd, capture_output=True, text=True)
   if r.returncode != 0:
