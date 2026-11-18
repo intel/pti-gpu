@@ -3147,22 +3147,26 @@ class ZeCollector {
     event_cache_.ReleaseEvent(desc.timestamp_event_to_signal_);
     desc.timestamp_event_to_signal_ = nullptr;
 
-    if (desc.pending_graph_capture_ != nullptr) {
+    {
+      // The graph capture state of a command list is read and written under graphs_mutex_
+      // everywhere else.
       const std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
-      auto* pending = desc.pending_graph_capture_;
-      for (auto& [handle, list] : command_lists_) {
-        if (list->graph_capture_target_ == pending) {
-          list->graph_capturing_ = false;
-          list->graph_capture_target_ = nullptr;
-          list->pending_graph_capture_ = nullptr;
+      if (desc.pending_graph_capture_ != nullptr) {
+        auto* pending = desc.pending_graph_capture_;
+        for (auto& [handle, list] : command_lists_) {
+          if (list->graph_capture_target_ == pending) {
+            list->graph_capturing_ = false;
+            list->graph_capture_target_ = nullptr;
+            list->pending_graph_capture_ = nullptr;
+          }
         }
+        ReleaseGraphResources(*pending);
+        delete pending;
+        desc.pending_graph_capture_ = nullptr;
       }
-      ReleaseGraphResources(*pending);
-      delete pending;
-      desc.pending_graph_capture_ = nullptr;
+      desc.graph_capturing_ = false;
+      desc.graph_capture_target_ = nullptr;
     }
-    desc.graph_capturing_ = false;
-    desc.graph_capture_target_ = nullptr;
     return true;
   }
 
