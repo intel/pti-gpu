@@ -240,6 +240,7 @@ The options can be one or more of the following:
 --metric-config <filename>                    Configuration file with metrics to collect
 --gen-metric-config <filename>                Generate a metric configuration file template with all supported predefined and programmable metrics
 --stall-sampling                              Sample hardware execution unit stalls. Valid for Intel(R) Data Center GPU Max Series and later GPUs
+--capture-source                              Copy the source files of the sampled kernels, as named by their line information, into the result directory (src subdirectory). Needs --stall-sampling
 --ranks-to-sample <ranks>                     MPI ranks to sample. The argument <ranks> is a list of comma separated MPI ranks
 --devices-to-sample <devices>                 Devices ID to sample. The argument <devices> is a list of comma separated devices as reported
                                               by --device-list
@@ -591,6 +592,8 @@ Different profiling data is stored in different files. The table below shows the
 | --ccl-summary-report | ccl_summary_report.txt |
 | -t | device_timeline.txt |
 | -k/-q/--stall-sampling | metrics_<device_id>.csv |
+| --stall-sampling | asm/<device_id>.<pid>.<kernel_id>.asm |
+| --capture-source | src/<source path>, src/sources.json |
 | --chrome-kmd-logging | oskmd.json |
 
 > [!NOTE]
@@ -699,6 +702,32 @@ Source,Offset,Instruction,Dependency,Active[Events],ControlStall[Events],SbidSta
 | the rest | One column per stall type, counting the sampled events of that type at this instruction. `Active[Events]` counts executing rather than stalling |
 
 The full disassembly of each sampled kernel is written alongside the report, one `<device id>.<pid>.<kernel id>.asm` file per kernel (the `Pid` and `KernelId` of its section). With **--result-dir** the files go in the result directory's `asm` subdirectory. Otherwise they go in an `asm.<pid>` directory (`asm.<pid>.<rank>` for an MPI rank) in the directory of the **-o** file; when **-o** names no directory, that directory is **--output-dir-path**, or the current directory if that is not given either.
+
+The report and the `.asm` files name each source as the line information recorded it at build time, and a viewer reads that file from disk as it is now, so after the sources change the lines no longer match. The **--capture-source** option keeps the text that was compiled together with the result: every source file the sampled kernels' line information names is copied into the result directory's `src` subdirectory (`src.<pid>` or `src.<pid>.<rank>` next to the **-o** file otherwise, like `asm`). Each copy is named by its file and parent folder, and gets more parent folders only when two different files would otherwise share a name (or a number, as in `foo_2.h`, when the folders run out). With kernels in `/home/me/proj/gemm/kernel.cpp` and `/home/me/proj/conv/kernel.cpp` and a SYCL header inlined into them:
+
+```
+src/gemm/kernel.cpp
+src/conv/kernel.cpp
+src/common/tile.h
+src/sycl/accessor.hpp
+src/sources.json
+```
+
+`sources.json` maps each recorded path to its copy, so a viewer finds the copy without guessing:
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": {
+    "/home/me/proj/gemm/kernel.cpp": "gemm/kernel.cpp",
+    "/home/me/proj/conv/kernel.cpp": "conv/kernel.cpp",
+    "/home/me/proj/common/tile.h": "common/tile.h",
+    "/opt/intel/oneapi/compiler/2025.2/include/sycl/accessor.hpp": "sycl/accessor.hpp"
+  }
+}
+```
+
+A relative recorded path is looked up from the working directory of the run. A file that is not found, is not a regular file or is larger than 16 MiB is reported and skipped, and nothing is copied for kernels built without line information (**-g**).
 
 For kernels that take a short time, you may find that the default sampling rate is not high enough and the sampling rate or the sampling interval needs to be adjusted using **--sampling-interval [-i]** option.
 

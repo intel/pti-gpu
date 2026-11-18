@@ -62,19 +62,22 @@ LoggerFactory::LoggerFactory(uint32_t app_id)
 {}
 
 // LoggerFactory directory creation helper
-void LoggerFactory::CreateDirectory(const std::string& dir) const {
-    if (dir.empty()) return;
+bool LoggerFactory::CreateDirectory(const std::string& dir) const {
+    if (dir.empty()) return true;  // nothing to create
 
 #ifdef __linux__
     if (!UniLogger::CreatePrivateDirectory(dir)) {
         std::cerr << "[ERROR] Failed to create directory '" << dir << "': "
                   << std::strerror(errno) << std::endl;
+        return false;
     }
+    return true;
 #else
     try {
         CXX_STD_FILESYSTEM_NAMESPACE::path target(dir);
+        std::error_code ec;
         if (CXX_STD_FILESYSTEM_NAMESPACE::exists(target)) {
-            return;
+            return CXX_STD_FILESYSTEM_NAMESPACE::is_directory(target, ec);
         }
 
         // Only directories this call creates are tightened; existing parents are untouched.
@@ -85,17 +88,18 @@ void LoggerFactory::CreateDirectory(const std::string& dir) const {
             if (p == p.parent_path()) break;    // reached the root
         }
 
-        std::error_code ec;
         if (!CXX_STD_FILESYSTEM_NAMESPACE::create_directories(target, ec) || ec) {
             // Lost a race or failed: this call created nothing to tighten.
-            return;
+            return CXX_STD_FILESYSTEM_NAMESPACE::is_directory(target, ec);
         }
 
         for (const auto& p : missing) {
             RestrictPathPermissions(p.string(), /* is_directory = */ true);
         }
+        return true;
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] Failed to create directory '" << dir << "': " << e.what() << std::endl;
+        return false;
     }
 #endif
 }
@@ -115,14 +119,14 @@ void LoggerFactory::RemoveDirectoryIfEmpty(const std::string& dir) const {
     }
 }
 
-// Where the per-kernel assembly files are written. See the declaration for why this
-// is not under UNITRACE_DataDir.
-std::string LoggerFactory::GetDisasmDirPath() const {
+// Where a run's per-kernel artifacts of one kind are written. See the declaration of
+// GetDisasmDirPath() for why this is not under UNITRACE_DataDir.
+std::string LoggerFactory::GetArtifactDirPath(const std::string& name) const {
     // The result directory, or in legacy mode the -o file's directory, else
     // UNITRACE_TraceOutputDir; the current directory when none is set.
     std::string report_dir = GetReportDirPath();
     std::string dir = report_dir.empty() ? std::string(".") : report_dir;
-    dir += "/asm";
+    dir += "/" + name;
     // A result directory is already per-run (app name and pid are in its name), but
     // a legacy output directory is shared, so qualify it there to keep concurrent
     // runs - and the ranks of one MPI run - from writing into each other's files.
@@ -133,8 +137,17 @@ std::string LoggerFactory::GetDisasmDirPath() const {
         }
     }
     CreateDirectory(dir);
-    disasm_dir_path_ = dir;
     return dir;
+}
+
+std::string LoggerFactory::GetDisasmDirPath() const {
+    disasm_dir_path_ = GetArtifactDirPath("asm");
+    return disasm_dir_path_;
+}
+
+std::string LoggerFactory::GetSourceDirPath() const {
+    source_dir_path_ = GetArtifactDirPath("src");
+    return source_dir_path_;
 }
 
 // See the declaration for the naming and why the pid is part of it.
@@ -530,9 +543,11 @@ ResultDirLoggerFactory::~ResultDirLoggerFactory() {
     // parent result directory empty and eligible for removal. disasm_dir_path_ is
     // empty unless GetDisasmDirPath() was called, and the directory it names can be
     // empty even then: it is created before the first .asm file is written, and every
-    // file may still have failed to open.
+    // file may still have failed to open. The same goes for source_dir_path_ and the
+    // first copied source.
     RemoveDirectoryIfEmpty(metrics_dir_path_);
     RemoveDirectoryIfEmpty(disasm_dir_path_);
+    RemoveDirectoryIfEmpty(source_dir_path_);
     RemoveDirectoryIfEmpty(dir_path_);
 }
 

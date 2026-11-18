@@ -12,7 +12,8 @@ coverage) are meant to be added as functions in CHECKS below, without restructur
 anything else.
 
 Only the metrics file is read; of the .asm files only the location of their directory
-is checked - see CHECKS for why.
+is checked - see CHECKS for why. With --capture-source, the copied sources and their
+manifest are compared against the sources that exist on this machine (source-capture).
 
 The report is CSV, one block per kernel (see ComputeStallMetrics): a
 "Kernel,Pid,KernelId" line, that kernel's identity, its column header, then its
@@ -54,7 +55,9 @@ empty result would silently pass and the test would be worthless.
 import argparse
 import collections
 import csv
+import filecmp
 import glob
+import json
 import os
 import re
 import sys
@@ -63,6 +66,14 @@ import sys
 # ".metrics" before the extension (see LegacyLoggerFactory::GetMetricsFileName),
 # giving e.g. output_stall_sampling_gemm_stall_sampling_scenario1.metrics.12345.txt
 METRICS_GLOB = "*.metrics.*"
+
+# The manifest --capture-source writes beside the copied sources (see
+# SourceCapture::WriteManifest): recorded path -> copy, relative to its directory.
+SOURCES_MANIFEST = "sources.json"
+
+# The unitrace command run_test.py passed after --cmd, for a check that depends on a
+# flag in it. Set by main(); None when the command is not known.
+_CMD = None
 
 # The kernel that calls a device function defined in another source file (see
 # gemm_helper.h). Its rows are the only ones expected to name more than one file.
@@ -591,31 +602,128 @@ def check_multi_file_kernel(path):
     return True, f"{MULTI_FILE_KERNEL} names {', '.join(files)}"
 
 
+def legacy_artifact_dirs(path, prefix):
+    """Where a run writes its per-kernel artifacts of one kind next to a legacy report.
+
+    In legacy (-o) mode unitrace writes them into <prefix>.<pid>[.<rank>] in the -o
+    file's directory (see LoggerFactory::GetArtifactDirPath), with the same pid and
+    rank as the metrics file name <stem>.metrics.<pid>[.<rank>][.<ext>]. The name
+    after ".metrics." cannot be split into rank and extension unambiguously, so every
+    prefix of it is a candidate.
+
+    Returns (parent, candidate names), or None when the report's name is not a legacy
+    metrics file name.
+    """
+    name = os.path.basename(path)
+    marker = ".metrics."
+    if marker not in name:
+        return None
+    parts = name.split(marker, 1)[1].split(".")
+    names = [prefix + "." + ".".join(parts[:n]) for n in range(1, len(parts) + 1)]
+    return os.path.dirname(os.path.abspath(path)), names
+
+
 def check_asm_dir(path):
     """The kernels' disassembly directory must be next to the report.
 
-    In legacy (-o) mode unitrace writes the .asm files into asm.<pid>[.<rank>] in
-    the -o file's directory (see LoggerFactory::GetDisasmDirPath), with the same
-    pid and rank as the metrics file name <stem>.metrics.<pid>[.<rank>][.<ext>].
-    The name after ".metrics." cannot be split into rank and extension
-    unambiguously, so every prefix of it is accepted. Only the directory is checked,
-    not the files in it (see CHECKS).
+    Only the directory is checked, not the files in it (see CHECKS).
 
     Returns (passed, message).
     """
     if not kernel_blocks(path):
         return True, "no kernel blocks, so no disassembly expected"
-    name = os.path.basename(path)
-    marker = ".metrics."
-    if marker not in name:
-        return True, f"{name} is not a legacy metrics file name; nothing to check"
-    parts = name.split(marker, 1)[1].split(".")
-    names = ["asm." + ".".join(parts[:n]) for n in range(1, len(parts) + 1)]
-    parent = os.path.dirname(os.path.abspath(path))
+    located = legacy_artifact_dirs(path, "asm")
+    if located is None:
+        return True, f"{os.path.basename(path)} is not a legacy metrics file name; nothing to check"
+    parent, names = located
     for candidate in names:
         if os.path.isdir(os.path.join(parent, candidate)):
             return True, f"{candidate} is next to the report"
     return False, f"none of {', '.join(names)} found in {parent}"
+
+
+def split_source_path(value):
+    """The file of a Source cell, "<file>:<line>[:<column>]", spelled as the report
+    spells it, directory included. None if the cell is not a source location.
+
+    split_source reduces the file to its base name, which the capture check cannot
+    use: the manifest is keyed by the recorded spelling.
+    """
+    parts = value.split(":")
+    position = 0
+    while len(parts) > 1 and position < 2 and parts[-1].isdigit():
+        parts.pop()
+        position += 1
+    if position == 0:
+        return None
+    return ":".join(parts)
+
+
+def check_source_capture(path):
+    """With --capture-source, every recorded source that exists here has a copy.
+
+    The copies go to src.<pid>[.<rank>] next to the report (see
+    LoggerFactory::GetSourceDirPath), with sources.json mapping each recorded path to
+    its copy, relative to that directory. Only a recorded file that exists on this
+    machine can have been copied, so only those must be in the manifest, with a copy
+    of the same content. The manifest itself must be well formed whatever the sources:
+    every entry inside the directory and pointing at a file that exists. Without
+    --capture-source in the command there is nothing to check, and without any
+    recorded source on this machine no src directory is expected at all.
+
+    Returns (passed, message).
+    """
+    if _CMD is None or "--capture-source" not in _CMD:
+        return True, "not a --capture-source run, nothing to check"
+    recorded = []
+    for _, fields in iter_data_rows(path):
+        source = split_source_path(fields[SOURCE_COLUMN])
+        if source is not None and source not in recorded:
+            recorded.append(source)
+    on_disk = [source for source in recorded if os.path.isfile(source)]
+
+    located = legacy_artifact_dirs(path, "src")
+    if located is None:
+        return True, f"{os.path.basename(path)} is not a legacy metrics file name; nothing to check"
+    parent, names = located
+    src_dir = None
+    for candidate in names:
+        if os.path.isdir(os.path.join(parent, candidate)):
+            src_dir = os.path.join(parent, candidate)
+            break
+    if src_dir is None:
+        if not on_disk:
+            return True, "no recorded source exists here, so no src directory expected"
+        return False, (f"{len(on_disk)} recorded source(s) exist here but none of "
+                       f"{', '.join(names)} found in {parent}")
+
+    manifest_path = os.path.join(src_dir, SOURCES_MANIFEST)
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as e:
+        return False, f"cannot read {manifest_path}: {e}"
+    sources = manifest.get("sources") if isinstance(manifest, dict) else None
+    if not isinstance(sources, dict) or not sources:
+        return False, f"{manifest_path} has no \"sources\" object with entries"
+    for recorded_path, copy in sources.items():
+        if (not isinstance(copy, str) or not copy or os.path.isabs(copy)
+                or ".." in copy.split("/")):
+            return False, (f"{manifest_path} maps {recorded_path!r} to {copy!r}, "
+                           "not a path inside the directory")
+        if not os.path.isfile(os.path.join(src_dir, copy)):
+            return False, f"{manifest_path} maps {recorded_path!r} to {copy}, which does not exist"
+
+    missing = [source for source in on_disk if source not in sources]
+    if missing:
+        return False, (f"{len(missing)} recorded source(s) exist here but are not in "
+                       f"{manifest_path}: {', '.join(missing[:3])}")
+    for source in on_disk:
+        copy = os.path.join(src_dir, sources[source])
+        if not filecmp.cmp(source, copy, shallow=False):
+            return False, f"{copy} differs from {source}"
+    return True, (f"{len(sources)} source(s) in {os.path.basename(src_dir)}, "
+                  f"{len(on_disk)} compared with the original")
 
 
 # Checks run against every metrics file found. Each entry is (name, function),
@@ -625,6 +733,8 @@ def check_asm_dir(path):
 # Only the metrics file is read. Of the per-kernel .asm files the run also writes,
 # only the location of their directory is checked (asm-dir): their layout is not
 # settled yet, and a test pinning it would have to be rewritten with every change.
+# The captured sources (source-capture) are compared with their originals, since the
+# copy is the whole point of them.
 #
 # header and has-data-rows come first: they are the two that cannot pass when the
 # report is unreadable, so they diagnose it before the rest report "nothing to check".
@@ -637,6 +747,7 @@ CHECKS = [
     ("offsets-aligned", check_offsets_aligned),
     ("depends-on-wellformed", check_depends_on_wellformed),
     ("asm-dir", check_asm_dir),
+    ("source-capture", check_source_capture),
 ]
 
 
@@ -651,6 +762,8 @@ def main():
     parser.add_argument('--cmd', type=str, nargs=argparse.REMAINDER,
                         help='unitrace command that was run')
     args = parser.parse_args()
+    global _CMD
+    _CMD = args.cmd
 
     # There is nothing to validate if the run never sampled. Only bail out when
     # the command line is known: with no --cmd, a missing file is still a failure.

@@ -225,6 +225,38 @@ class UniLogger {
     close(fd);
     return true;
   }
+
+  // Opens path for writing, creating it 0600, with the symbolic-link policy of
+  // SymlinkPolicy(): the directory is walked descriptor-relative, and the file is
+  // not followed unless it is the user's or root's own link. Returns the
+  // descriptor, or -1 with errno set. Not truncated: the caller decides that.
+  static int OpenPrivateFile(const std::string& path) {
+    const auto separator = path.find_last_of('/');
+    const std::string directory = separator == std::string::npos ? "." :
+        (separator == 0 ? "/" : path.substr(0, separator));
+    const std::string leaf = path.substr(separator == std::string::npos ? 0 : separator + 1);
+    int parent = OpenDirectory(directory, false);
+    if (parent == -1) return -1;
+    const int nofollow = SymlinkPolicy(parent, leaf.c_str(), path);
+    if (nofollow < 0) {
+      const int error = errno;
+      close(parent);
+      errno = error;
+      return -1;
+    }
+    int fd = openat(parent, leaf.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | nofollow, 0600);
+    const int error = errno;
+    close(parent);
+    if (fd == -1) {
+      errno = error;
+      return -1;
+    }
+    struct stat info;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
+      fchmod(fd, 0600);
+    }
+    return fd;
+  }
 #endif
 
  private:
@@ -235,30 +267,8 @@ class UniLogger {
   void OpenFile(const std::string& filename, bool binary) {
     const auto mode = binary ? (std::ios::out | std::ios::binary) : std::ios::out;
 #ifdef __linux__
-    const auto separator = filename.find_last_of('/');
-    const std::string directory = separator == std::string::npos ? "." :
-        (separator == 0 ? "/" : filename.substr(0, separator));
-    const std::string leaf = filename.substr(separator == std::string::npos ? 0 : separator + 1);
-    int parent = OpenDirectory(directory, false);
-    if (parent == -1) return;
-    const int nofollow = SymlinkPolicy(parent, leaf.c_str(), filename);
-    if (nofollow < 0) {
-      const int error = errno;
-      close(parent);
-      errno = error;
-      return;
-    }
-    int fd = openat(parent, leaf.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | nofollow, 0600);
-    const int error = errno;
-    close(parent);
-    if (fd == -1) {
-      errno = error;
-      return;
-    }
-    struct stat info;
-    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
-      fchmod(fd, 0600);
-    }
+    const int fd = OpenPrivateFile(filename);
+    if (fd == -1) return;
     // Reopen the pinned inode, not the user path: a rename cannot redirect
     // truncation. Without /proc (minimal containers) fall back to the path the
     // checks above have just validated.

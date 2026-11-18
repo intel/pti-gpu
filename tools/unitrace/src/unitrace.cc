@@ -419,6 +419,10 @@ inline constexpr CliOption kCliOptions[] = {
         "Sample hardware execution unit stalls. Valid for Intel(R) Data Center GPU Max Series and later GPUs",
         OnStallSampling)
       .Conflicts("--metric-query,--metric-sampling"),
+  Opt::Bool("--capture-source", nullptr, "metrics",
+       "Copy the source files of the sampled kernels, as named by their line information, into the result directory (src subdirectory). Needs --stall-sampling",
+       "UNITRACE_CaptureSource")
+      .Requires("--stall-sampling"),
   Opt::Value("--group", "-g", "enum", "metrics", "metric-group",
         "Hardware metric group (ComputeBasic by default)", "UNITRACE_MetricGroup", nullptr, "ComputeBasic")
       .ChoicesFrom("metric-groups").Requires("--metric-query,--metric-sampling,--stall-sampling"),
@@ -648,6 +652,15 @@ static int FinalizeParse(ArgParseState& st) {
       utils::SetEnv("UNITRACE_MetricGroup", "EuStallSampling");
     }
     utils::SetEnv("UNITRACE_KernelMetrics", "1");
+  }
+
+  // The sources are copied from the line tables of the sampled kernels while the stall
+  // report is written (SourceCapture), so there is nothing to copy without stall sampling.
+  if (utils::GetEnv("UNITRACE_CaptureSource") == "1" &&
+      (utils::GetEnv("UNITRACE_KernelMetrics") != "1" ||
+       utils::GetEnv("UNITRACE_MetricGroup") != "EuStallSampling")) {
+    std::cerr << "[ERROR] --capture-source requires --stall-sampling" << std::endl;
+    return kParseErrorReported;
   }
 
   if (st.stall_sampling_ || st.metric_sampling_) {

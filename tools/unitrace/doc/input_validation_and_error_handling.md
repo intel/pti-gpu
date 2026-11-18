@@ -16,7 +16,7 @@ other users. Its inputs are:
 | 2 | Environment variables `UNITRACE_*` | set by the launcher for the collector; the profiled application can read and alter them | collector (`tracer.cc`, `ze_collector.h`, `cl_collector.h`, `utils_host.h`, `utils_ze.h`) |
 | 3 | Metric configuration files (`--metric-config`, `--kernel-metrics-config`) | the invoking user | `config_node.h` parser, `metric_config_validator.h` |
 | 4 | Kernel filter lists (`--include-kernels`, `--exclude-kernels`, `--*-kernels-file`) | the invoking user | `unitrace.cc`, kernel filter in the collector |
-| 5 | The profiled application's binary and modules | the target | `elf64_reader.h` (symbol and line tables for kernel source correlation) |
+| 5 | The profiled application's binary and modules | the target | `elf64_reader.h` (symbol and line tables for kernel source correlation), `source_capture.h` (the files the line tables name, with `--capture-source`) |
 | 6 | Process identity used in output names: `/proc/self/comm`, `PMI_RANK` / `PMIX_RANK` | the target and the MPI launcher | `logger_factory.cc` |
 | 7 | Session control block (`--session`, `--pause/--resume/--stop`) | the same user, via owner-only shared memory | `unicontrol.h`, `shared_memory.h` |
 | 8 | The tool's own intermediate files (`.kprops`, `.ktime`, `.metrics`) | written by the collector, read back by the launcher | `ze_metrics.h`, `logger_factory.cc` |
@@ -75,6 +75,22 @@ other users. Its inputs are:
    unusable) rather than failing the whole read, and overlapping in-bounds
    payloads are accepted. A module whose header or tables are malformed
    loses source correlation for that module only. Covered by `fuzz_elf64`.
+   With `--capture-source` the file names in a module's line tables are
+   also used to copy the sources beside the report (`source_capture.h`).
+   A name is only ever opened for reading, non-blocking, and the open
+   handle itself must be a regular file, so a device or a FIFO is never
+   read even if swapped in after the name was checked. The read stops at
+   16 MiB whatever size the file reports. The copy is named after the
+   file's canonical path (symbolic links, `.` and `..` resolved by the
+   OS): its file and parent folder, more folders only to tell two files
+   apart, compared without case, and a number when the folders run out.
+   The manifest's name is reserved. So no name can place a copy outside
+   `src/` or over `sources.json`, and no two files share a copy. Copies and the manifest are written through
+   `UniLogger::OpenPrivateFile`, the same symbolic-link policy as the
+   reports, so a link planted in a shared output directory is refused
+   rather than followed. A network path (`\\host\share`) is refused on
+   Windows, since testing whether it exists would log in to that host.
+   Covered by `source_capture_test`.
 6. **Target-provided names.** `SanitizePathComponent()` reduces the
    application name and rank to `[A-Za-z0-9._-]`, replaces everything else
    with `_`, and rejects `.` and `..`, so a target cannot steer output into
