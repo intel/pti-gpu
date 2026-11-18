@@ -949,17 +949,17 @@ class TraceBuffer {
           }
           host_event_buffer_flushed_ = true;
         }
-        for (auto& slice : device_event_buffer_) {
-          free(slice);
-        }
-        device_event_buffer_.clear();
-
-        for (auto& slice : host_event_buffer_) {
-          free(slice);
-        }
-        host_event_buffer_.clear();
-        trace_buffers_->erase(this);
       }
+      // Finalize flushes records, but the buffer still owns its slices.
+      for (auto& slice : device_event_buffer_) {
+        free(slice);
+      }
+      device_event_buffer_.clear();
+      for (auto& slice : host_event_buffer_) {
+        free(slice);
+      }
+      host_event_buffer_.clear();
+      trace_buffers_->erase(this);
     }
 
     TraceBuffer(const TraceBuffer& that) = delete;
@@ -1458,18 +1458,17 @@ class ClTraceBuffer {
           host_event_buffer_flushed_ = true;
         }
 
-        for (auto& slice : device_event_buffer_) {
-          free(slice);
-        }
-        device_event_buffer_.clear();
-
-        for (auto& slice : host_event_buffer_) {
-          free(slice);
-        }
-        host_event_buffer_.clear();
-
-        cl_trace_buffers_->erase(this);
       }
+      // Finalize flushes records, but the buffer still owns its slices.
+      for (auto& slice : device_event_buffer_) {
+        free(slice);
+      }
+      device_event_buffer_.clear();
+      for (auto& slice : host_event_buffer_) {
+        free(slice);
+      }
+      host_event_buffer_.clear();
+      cl_trace_buffers_->erase(this);
     }
 
     ClTraceBuffer(const ClTraceBuffer& that) = delete;

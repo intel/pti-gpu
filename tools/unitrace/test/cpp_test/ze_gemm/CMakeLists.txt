@@ -1,6 +1,7 @@
 project(ze_gemm CXX)
 
 add_executable(ze_gemm main.cc)
+target_compile_features(ze_gemm PRIVATE cxx_std_17)
 
 target_include_directories(ze_gemm PRIVATE "${PROJECT_SOURCE_DIR}/../.." "${PROJECT_SOURCE_DIR}/../../..")
 
@@ -8,7 +9,8 @@ if(WIN32)
   UnitraceFindL0Library(ze_gemm)
   UnitraceGetLevelZeroHeaders(ze_gemm ${LEVEL_ZERO_COMMIT_ID})
 else()
-  target_link_libraries(ze_gemm PRIVATE ze_loader)
+  find_package(Threads REQUIRED)
+  target_link_libraries(ze_gemm PRIVATE ze_loader Threads::Threads)
 endif()
 
 add_custom_command(TARGET ze_gemm PRE_BUILD

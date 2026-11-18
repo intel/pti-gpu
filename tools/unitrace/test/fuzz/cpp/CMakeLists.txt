@@ -157,3 +157,10 @@ add_fuzz_target(fuzz_env_numbers
 add_fuzz_target(fuzz_metric_samples
   SOURCES fuzz_metric_samples.cc
 )
+
+add_fuzz_target(fuzz_collector_lifetime
+  SOURCES fuzz_collector_lifetime.cc
+  LIBS "$<TARGET_PROPERTY:unitrace_tool,LINK_LIBRARIES>"
+)
+# Exercise real private lifecycle callbacks with a stubbed Level Zero table.
+target_compile_options(fuzz_collector_lifetime PRIVATE -fno-access-control)

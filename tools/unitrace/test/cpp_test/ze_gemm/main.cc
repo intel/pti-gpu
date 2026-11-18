@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include <chrono>
+#include <cstdlib>
+#include <future>
 #include <iostream>
 
 #include "utils/ze_utils.h"
@@ -17,6 +19,15 @@
 #define A_VALUE 0.128f
 #define B_VALUE 0.256f
 #define MAX_EPS 1.0e-4f
+
+enum class CleanupMode { Local, CrossThreadReset, CrossThreadDestroy };
+
+static void RequireSuccess(ze_result_t status, const char* operation) {
+  if (status != ZE_RESULT_SUCCESS) {
+    std::cerr << "[ERROR] " << operation << " failed: " << status << std::endl;
+    std::_Exit(1);
+  }
+}
 
 static float Check(const std::vector<float>& a, float value) {
 
@@ -35,7 +46,8 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
                          const std::vector<float>& b,
                          std::vector<float>& c,
                          unsigned size,
-                         float expected_result) {
+                         float expected_result,
+                         CleanupMode cleanup) {
 
   ze_result_t status = ZE_RESULT_SUCCESS;
 
@@ -85,7 +97,7 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
   ze_event_pool_desc_t event_pool_desc = {
       ZE_STRUCTURE_TYPE_EVENT_POOL_DESC, nullptr,
       ZE_EVENT_POOL_FLAG_KERNEL_TIMESTAMP | ZE_EVENT_POOL_FLAG_HOST_VISIBLE,
-      1};
+      cleanup == CleanupMode::Local ? 1u : 2u};
   ze_event_pool_handle_t event_pool = nullptr;
   status = zeEventPoolCreate(context, &event_pool_desc,
                              0, nullptr, &event_pool);
@@ -95,6 +107,14 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
       ZE_EVENT_SCOPE_FLAG_HOST, ZE_EVENT_SCOPE_FLAG_HOST};
   ze_event_handle_t event = nullptr;
   zeEventCreate(event_pool, &event_desc, &event);
+
+  ze_event_handle_t gate = nullptr;
+  if (cleanup != CleanupMode::Local) {
+    event_desc.index = 1;
+    RequireSuccess(zeEventCreate(event_pool, &event_desc, &gate), "create submission gate");
+    // Keep the kernel incomplete until the submitting thread has left its callback.
+    RequireSuccess(zeCommandListAppendWaitOnEvents(cmd_list, 1, &gate), "append submission gate");
+  }
 
   ze_group_count_t dim = { size / group_size[0],
                            size / group_size[1],
@@ -116,14 +136,51 @@ static float RunAndCheck(ze_kernel_handle_t kernel,
   ze_command_queue_handle_t cmd_queue = nullptr;
   status = zeCommandQueueCreate(context, device, &cmd_queue_desc, &cmd_queue);
 
-  status = zeCommandQueueExecuteCommandLists(
-      cmd_queue, 1, &cmd_list, nullptr);
-
-  status = zeCommandQueueSynchronize(cmd_queue, UINT32_MAX);
+  if (cleanup == CleanupMode::Local) {
+    status = zeCommandQueueExecuteCommandLists(cmd_queue, 1, &cmd_list, nullptr);
+    status = zeCommandQueueSynchronize(cmd_queue, UINT32_MAX);
+  } else {
+    std::promise<ze_result_t> submitted;
+    auto submitted_result = submitted.get_future();
+    std::promise<void> cleaned;
+    auto cleanup_finished = cleaned.get_future();
+    auto worker = std::async(std::launch::async, [&] {
+      submitted.set_value(zeCommandQueueExecuteCommandLists(cmd_queue, 1, &cmd_list, nullptr));
+      // The owner must stay alive, without processing its own queries, until
+      // another thread has drained them and retired the recorded resources.
+      if (cleanup_finished.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+        std::cerr << "[ERROR] cross-thread command-list cleanup timed out" << std::endl;
+        std::_Exit(1);
+      }
+    });
+    if (submitted_result.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+      std::cerr << "[ERROR] cross-thread command-list submission timed out" << std::endl;
+      std::_Exit(1);
+    }
+    RequireSuccess(submitted_result.get(), "submit command list on worker");
+    RequireSuccess(zeEventHostSignal(gate), "open submission gate");
+    RequireSuccess(zeCommandQueueSynchronize(cmd_queue, UINT64_C(60000000000)),
+                   "synchronize worker submission");
+    if (cleanup == CleanupMode::CrossThreadReset) {
+      RequireSuccess(zeCommandListReset(cmd_list), "reset command list on other thread");
+    } else {
+      RequireSuccess(zeCommandListDestroy(cmd_list), "destroy command list on other thread");
+      cmd_list = nullptr;
+    }
+    cleaned.set_value();
+    if (worker.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+      std::cerr << "[ERROR] submitting thread teardown timed out" << std::endl;
+      std::_Exit(1);
+    }
+    worker.get();
+    RequireSuccess(zeEventDestroy(gate), "destroy submission gate");
+  }
 
   status = zeCommandQueueDestroy(cmd_queue);
 
-  status = zeCommandListDestroy(cmd_list);
+  if (cmd_list != nullptr) {
+    status = zeCommandListDestroy(cmd_list);
+  }
 
   status = zeMemFree(context, dev_a);
   status = zeMemFree(context, dev_b);
@@ -153,7 +210,7 @@ static void Compute(ze_device_handle_t device,
                     const std::vector<float>& b,
                     std::vector<float>& c,
                     unsigned size, unsigned repeat_count,
-                    float expected_result) {
+                    float expected_result, CleanupMode cleanup) {
 
   std::string module_name = "gemm.spv";
   std::vector<uint8_t> binary = utils::LoadBinaryFile(
@@ -184,9 +241,13 @@ static void Compute(ze_device_handle_t device,
     }
 
     float eps = RunAndCheck(kernel, device, context, a, b, c,
-                            size, expected_result);
+                            size, expected_result, cleanup);
     std::cout << "Results are " << ((eps < MAX_EPS) ? "" : "IN") <<
       "CORRECT with accuracy: " << eps << std::endl;
+    if (cleanup != CleanupMode::Local && !(eps < MAX_EPS)) {
+      std::cerr << "[ERROR] cross-thread GEMM result is incorrect" << std::endl;
+      std::_Exit(1);
+    }
 
     if (i == 0) { // Disable data collection for the rest iterations
       utils::SetEnv("PTI_ENABLE_COLLECTION", "");
@@ -201,6 +262,17 @@ static void Compute(ze_device_handle_t device,
 }
 
 int main(int argc, char* argv[]) {
+  CleanupMode cleanup = CleanupMode::Local;
+  if (argc > 3) {
+    if (argc == 4 && strcmp(argv[3], "--cross-thread-reset") == 0) {
+      cleanup = CleanupMode::CrossThreadReset;
+    } else if (argc == 4 && strcmp(argv[3], "--cross-thread-destroy") == 0) {
+      cleanup = CleanupMode::CrossThreadDestroy;
+    } else {
+      std::cerr << "[ERROR] usage: ze_gemm [size [repeats [--cross-thread-reset|--cross-thread-destroy]]]" << std::endl;
+      return 1;
+    }
+  }
   ze_result_t status = ZE_RESULT_SUCCESS;
   status = zeInit(ZE_INIT_FLAG_GPU_ONLY);
 
@@ -232,7 +304,7 @@ int main(int argc, char* argv[]) {
 
   auto start = std::chrono::steady_clock::now();
   float expected_result = A_VALUE * B_VALUE * size;
-  Compute(device, driver, a, b, c, size, repeat_count, expected_result);
+  Compute(device, driver, a, b, c, size, repeat_count, expected_result, cleanup);
   auto end = std::chrono::steady_clock::now();
   std::chrono::duration<float> time = end - start;
 

@@ -315,6 +315,16 @@ command  = run_test.py ze_gemm 4096
 scenario = -k
 scenario = -q
 
+# The submitter stays alive without making more L0 calls while another thread
+# resets/destroys its regular list. The -q checker requires actual metric rows.
+[ze_gemm_metric_thread_reset]
+command  = run_test.py ze_gemm 1024 1 --cross-thread-reset
+scenario = -q
+
+[ze_gemm_metric_thread_destroy]
+command  = run_test.py ze_gemm 1024 1 --cross-thread-destroy
+scenario = -q
+
 # Reduced ze_gemm for pre-silicon simulation, where the default case
 # (1024x1024, 4 repeats, full scenario matrix) exceeds a 2 h task timeout.
 [ze_gemm_presi]
@@ -382,6 +392,12 @@ defaults-scenario = False
 
 [fuzz_elf64]
 command           = fuzz/replay.py elf64 {fuzz_bin}
+platform          = Linux
+requires          = none
+defaults-scenario = False
+
+[fuzz_collector_lifetime]
+command           = fuzz/replay.py collector_lifetime {fuzz_bin}
 platform          = Linux
 requires          = none
 defaults-scenario = False

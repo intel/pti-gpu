@@ -623,7 +623,7 @@ struct ZeKernelProfileRecord {
   uint64_t instance_id_;
   ze_group_count_t group_count_;
   size_t mem_size_;
-  std::vector<uint8_t> *metrics_ = nullptr;
+  std::shared_ptr<std::vector<uint8_t>> metrics_;
 };
 
 using ZeKernelProfiles = std::map<uint64_t, ZeKernelProfileRecord>;
@@ -823,8 +823,15 @@ struct ZeDeviceSubmissions {
       SweepKernelCommandTimeStats(device_time_stats_);
       SweepHostFunctionTimeStats(host_time_stats_);
       SweepKernelProfiles(kernel_profiles_);
-      global_device_submissions_->erase(this);
     }
+    global_device_submissions_->erase(this);
+    // These queues own host descriptors, not the driver handles they reference.
+    for (auto command : commands_submitted_) delete command;
+    for (auto command : commands_staged_) delete command;
+    for (auto command : commands_free_pool_) delete command;
+    for (auto query : metric_queries_submitted_) delete query;
+    for (auto query : metric_queries_staged_) delete query;
+    for (auto query : metric_queries_free_pool_) delete query;
     global_device_submissions_mutex_.unlock();
   }
 
@@ -1128,7 +1135,23 @@ constexpr static int number_timestamps_per_slice_ = 128;
 constexpr static int cache_line_size_ = 64;
 
 struct ZeCommandList {
+  ZeCommandList() = default;
+  ZeCommandList(const ZeCommandList&) = delete;
+  ZeCommandList& operator=(const ZeCommandList&) = delete;
+
+  ~ZeCommandList() {
+    ClearCommands();
+  }
+
+  void ClearCommands() {
+    for (auto command : commands_) delete command;
+    commands_.clear();
+    for (auto query : metric_queries_) delete query;
+    metric_queries_.clear();
+  }
+
   ze_command_list_handle_t cmdlist_;
+  uintptr_t generation_ = 0;
   ze_context_handle_t context_;
   ze_device_handle_t device_;
   uint64_t host_time_origin_;  // in ns
@@ -1527,6 +1550,13 @@ class ZeCollector {
     // Reset the global collector pointer for extension API tracing
     SetGlobalZeCollector(nullptr);
 
+#ifndef _WIN32
+    {
+      const std::lock_guard<std::shared_mutex> lock(command_lists_mutex_);
+      ReleaseRetiredCommandLists();
+    }
+#endif
+
     if (options_.metric_query) {
       for (auto it = metric_activations_.begin(); it != metric_activations_.end(); it++) {
         auto status = ZE_FUNC(zetContextActivateMetricGroups)(it->first, it->second, 0, nullptr);
@@ -1860,7 +1890,7 @@ class ZeCollector {
       ++it;
     }
     if (options_.metric_query) {
-      ProcessCommandMetricQueriesSubmitted();
+      ProcessCommandMetricQueriesSubmitted(local_device_submissions_);
     }
     global_device_submissions_mutex_.unlock_shared();
   }
@@ -1900,7 +1930,7 @@ class ZeCollector {
           ++it;
         }
         if (options_.metric_query) {
-          ProcessCommandMetricQueriesSubmitted();
+          ProcessCommandMetricQueriesSubmitted(local_submissions);
         }
       }
     }
@@ -1936,7 +1966,7 @@ class ZeCollector {
       ++it;
     }
     if (options_.metric_query) {
-      ProcessCommandMetricQueriesSubmitted();
+      ProcessCommandMetricQueriesSubmitted(local_device_submissions_);
     }
   }
 
@@ -2356,15 +2386,11 @@ class ZeCollector {
           status = ZE_FUNC(zetMetricQueryGetData)(command_metric_query->metric_query_, &size, nullptr);
           if ((status == ZE_RESULT_SUCCESS) && (size > 0)) {
 
-            std::vector<uint8_t> *kmetrics = new std::vector<uint8_t>(size);
-            UniMemory::ExitIfOutOfMemory((void *)(kmetrics));
+            auto kmetrics = std::make_shared<std::vector<uint8_t>>(size);
             size_t size2 = size;
             status = ZE_FUNC(zetMetricQueryGetData)(command_metric_query->metric_query_, &size2, kmetrics->data());
             if (size2 == size) {
-              it->second.metrics_ = kmetrics;
-            }
-            else {
-              delete kmetrics;
+              it->second.metrics_ = std::move(kmetrics);
             }
           }
         }
@@ -2387,7 +2413,7 @@ class ZeCollector {
     }
   }
 
-  void ProcessCommandMetricQueriesSubmitted(void) {
+  void ProcessCommandMetricQueriesSubmitted(ZeDeviceSubmissions& submissions) {
     // This runs while a caller (ProcessAllCommandsSubmitted/ProcessCommandsSubmitted)
     // holds global_device_submissions_mutex_. Querying the collection state must
     // not synchronously fire the session-stopped flush here: OnSessionStopped() ->
@@ -2396,10 +2422,10 @@ class ZeCollector {
     // (std::system_error / EDEADLK). Defer the notification so it fires from a safe
     // top-level call site (the next OnEnter*Append* callback) instead.
     bool collect_data = UniController::IsCollectionEnabled(/*defer_callback=*/true);
-    for (auto it = local_device_submissions_.metric_queries_submitted_.begin(); it != local_device_submissions_.metric_queries_submitted_.end();) {
-      if (QueryKernelCommandMetrics(local_device_submissions_, *it, collect_data)) {
-          local_device_submissions_.metric_queries_free_pool_.push_back(*it);
-          it = local_device_submissions_.metric_queries_submitted_.erase(it);
+    for (auto it = submissions.metric_queries_submitted_.begin(); it != submissions.metric_queries_submitted_.end();) {
+      if (QueryKernelCommandMetrics(submissions, *it, collect_data)) {
+          submissions.metric_queries_free_pool_.push_back(*it);
+          it = submissions.metric_queries_submitted_.erase(it);
       }
       else {
         it++;
@@ -2721,7 +2747,7 @@ class ZeCollector {
     }
 
     if (options_.metric_query) {
-      ProcessCommandMetricQueriesSubmitted();
+      ProcessCommandMetricQueriesSubmitted(local_device_submissions_);
     }
     global_device_submissions_mutex_.unlock_shared();
   }
@@ -2766,7 +2792,7 @@ class ZeCollector {
       it++;
     }
     if (options_.metric_query) {
-      ProcessCommandMetricQueriesSubmitted();
+      ProcessCommandMetricQueriesSubmitted(local_device_submissions_);
     }
     global_device_submissions_mutex_.unlock_shared();
   }
@@ -2991,31 +3017,23 @@ class ZeCollector {
     bool immediate,
     bool in_order) {
 
-    ZeCommandList *desc;
-
-    command_lists_mutex_.lock();
+    const std::lock_guard<std::shared_mutex> lock(command_lists_mutex_);
+    ReleaseRetiredCommandLists();
     auto it = command_lists_.find(command_list);
     if (it != command_lists_.end()) {
-      desc = it->second;
+      std::unique_ptr<ZeCommandList> old(it->second);
       command_lists_.erase(it);
+      if (!ReleaseCommandListResources(*old, 0)) {
+        // Keep timestamp storage alive for submissions still borrowing it.
+        std::cerr << "[WARNING] Deferring cleanup of reused command-list state" << std::endl;
+        retired_command_lists_.push_back(std::move(old));
+      }
     }
-    else {
-      desc = new ZeCommandList;
-      UniMemory::ExitIfOutOfMemory((void *)(desc));
-    }
 
-    desc->num_timestamps_ = 0;
-    desc->num_timestamps_on_event_reset_ = 0;
-    desc->timestamps_on_commands_completion_ = nullptr;
-    desc->timestamps_on_event_reset_.clear();
-    desc->event_to_timestamp_seq_.clear();
-    desc->index_timestamps_on_commands_completion_.clear();
-    desc->index_timestamps_on_event_reset_.clear();
-    desc->num_device_global_timestamps_ = 0;
-    desc->device_global_timestamps_.clear();
-
-    command_lists_mutex_.unlock();
-
+    auto* desc = new ZeCommandList{};
+    UniMemory::ExitIfOutOfMemory((void *)(desc));
+    if (++command_list_generation_ == 0) ++command_list_generation_;
+    desc->generation_ = command_list_generation_;
     desc->cmdlist_ = command_list;
     desc->context_ = context;
     desc->device_ = device;
@@ -3048,80 +3066,108 @@ class ZeCollector {
     }
     devices_mutex_.unlock_shared();
 
-    command_lists_mutex_.lock();
     command_lists_.insert({command_list, desc});
-    command_lists_mutex_.unlock();
   }
 
-  void DestroyCommandList(ze_command_list_handle_t command_list) {
+  void ReleaseRecordedCommands(std::vector<ZeCommand*>& commands,
+                               std::vector<ZeCommandMetricQuery*>& queries) {
+    for (auto* command : commands) {
+      if (command != nullptr) {
+        event_cache_.ReleaseEvent(command->event_);
+        delete command;
+      }
+    }
+    for (auto* query : queries) {
+      if (query != nullptr) {
+        event_cache_.ReleaseEvent(query->metric_query_event_);
+        query_pools_.PutQuery(query->metric_query_);
+        delete query;
+      }
+    }
+    commands.clear();
+    queries.clear();
+  }
 
-    command_lists_mutex_.lock();
+  // Caller holds command_lists_mutex_; a failed wait leaves all storage intact.
+  bool ReleaseCommandListResources(ZeCommandList& desc, uint64_t timeout) {
+    if (desc.timestamp_event_to_signal_ != nullptr) {
+      if (ZE_FUNC(zeEventHostSynchronize)(desc.timestamp_event_to_signal_, timeout) != ZE_RESULT_SUCCESS) {
+        return false;
+      }
+      ProcessAllCommandsSubmitted(nullptr);
+    }
+    ReleaseRecordedCommands(desc.commands_, desc.metric_queries_);
+    auto free_timestamp = [&](void* memory) {
+      if (memory != nullptr) {
+        auto status = ZE_FUNC(zeMemFree)(desc.context_, memory);
+        if (status != ZE_RESULT_SUCCESS) {
+          std::cerr << "[WARNING] Failed to free command-list timestamp memory (status = 0x"
+                    << std::hex << status << std::dec << ")" << std::endl;
+        }
+      }
+    };
+    for (auto memory : desc.timestamps_on_event_reset_) free_timestamp(memory);
+    for (auto memory : desc.device_global_timestamps_) free_timestamp(memory);
+    free_timestamp(desc.timestamps_on_commands_completion_);
+    desc.timestamps_on_event_reset_.clear();
+    desc.device_global_timestamps_.clear();
+    desc.timestamps_on_commands_completion_ = nullptr;
+    desc.event_to_timestamp_seq_.clear();
+    desc.index_timestamps_on_commands_completion_.clear();
+    desc.index_timestamps_on_event_reset_.clear();
+    desc.num_timestamps_ = 0;
+    desc.num_timestamps_on_event_reset_ = 0;
+    desc.num_device_global_timestamps_ = 0;
+    event_cache_.ReleaseEvent(desc.timestamp_event_to_signal_);
+    desc.timestamp_event_to_signal_ = nullptr;
 
+    if (desc.pending_graph_capture_ != nullptr) {
+      const std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
+      auto* pending = desc.pending_graph_capture_;
+      for (auto& [handle, list] : command_lists_) {
+        if (list->graph_capture_target_ == pending) {
+          list->graph_capturing_ = false;
+          list->graph_capture_target_ = nullptr;
+          list->pending_graph_capture_ = nullptr;
+        }
+      }
+      ReleaseGraphResources(*pending);
+      delete pending;
+      desc.pending_graph_capture_ = nullptr;
+    }
+    desc.graph_capturing_ = false;
+    desc.graph_capture_target_ = nullptr;
+    return true;
+  }
+
+  void ReleaseRetiredCommandLists() {
+    for (auto it = retired_command_lists_.begin(); it != retired_command_lists_.end();) {
+      if (ReleaseCommandListResources(**it, 0)) {
+        it = retired_command_lists_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  void DestroyCommandList(ze_command_list_handle_t command_list, uintptr_t generation) {
+    const std::lock_guard<std::shared_mutex> lock(command_lists_mutex_);
+    ReleaseRetiredCommandLists();
     auto it = command_lists_.find(command_list);
-    if (it != command_lists_.end()) {
-      if (!it->second->immediate_) {
-        if (it->second->timestamp_event_to_signal_) {
-          auto status = ZE_FUNC(zeEventHostSynchronize)(it->second->timestamp_event_to_signal_, UINT64_MAX);
-          if (status != ZE_RESULT_SUCCESS) {
-            std::cerr << "[ERROR] Timestamp event is not signaled" << std::endl;
-            command_lists_mutex_.unlock();
-            return;
-          }
-          ProcessAllCommandsSubmitted(nullptr);  // make sure commands submitted already are processed
-        }
-        for (auto& command : it->second->commands_) {
-          if (command->event_) {
-            event_cache_.ReleaseEvent(command->event_);
-          }
-        }
-        it->second->commands_.clear();
-        it->second->event_to_timestamp_seq_.clear();
-        ze_result_t status;
-        for (auto ts : it->second->timestamps_on_event_reset_) {
-          if (ts != nullptr) {
-            status = ZE_FUNC(zeMemFree)(it->second->context_, ts);
-            if (status != ZE_RESULT_SUCCESS) {
-              std::cerr << "[WARNING] Failed to free event timestamp memory (status = 0x" << std::hex << status << std::dec << ")" << std::endl;
-            }
-          }
-        }
-        it->second->timestamps_on_event_reset_.clear();
-        for (auto ts : it->second->device_global_timestamps_) {
-          if (ts != nullptr) {
-            status = ZE_FUNC(zeMemFree)(it->second->context_, ts);
-            if (status != ZE_RESULT_SUCCESS) {
-              std::cerr << "[WARNING] Failed to free global timestamp memory (status = 0x" << std::hex << status << std::dec << ")" << std::endl;
-            }
-          }
-        }
-        it->second->device_global_timestamps_.clear();
-        if (it->second->timestamps_on_commands_completion_ != nullptr) {
-          status = ZE_FUNC(zeMemFree)(it->second->context_, it->second->timestamps_on_commands_completion_);
-          if (status != ZE_RESULT_SUCCESS) {
-            std::cerr << "[WARNING] Failed to free command timestamp memory (status = 0x" << std::hex << status << std::dec << ")" << std::endl;
-          }
-          it->second->timestamps_on_commands_completion_ = nullptr;
-        }
-        it->second->index_timestamps_on_commands_completion_.clear();
-        it->second->index_timestamps_on_event_reset_.clear();
-        event_cache_.ReleaseEvent(it->second->timestamp_event_to_signal_);
-        it->second->timestamp_event_to_signal_ = nullptr;
+    if (it != command_lists_.end() && it->second->generation_ == generation) {
+      if (!ReleaseCommandListResources(*it->second, UINT64_MAX)) {
+        std::cerr << "[ERROR] Timestamp event is not signaled" << std::endl;
+        return;
       }
-      // Clean up pending graph capture to prevent memory leak
-      if (it->second->pending_graph_capture_ != nullptr) {
-        ReleaseGraphResources(*it->second->pending_graph_capture_);
-        delete it->second->pending_graph_capture_;
-        it->second->pending_graph_capture_ = nullptr;
-      }
+      delete it->second;
       command_lists_.erase(it);
     }
-
-    command_lists_mutex_.unlock();
   }
 
   void ResetCommandList(ze_command_list_handle_t command_list) {
 
     command_lists_mutex_.lock();
+    ReleaseRetiredCommandLists();
 
     auto it = command_lists_.find(command_list);
     if (it != command_lists_.end()) {
@@ -3135,12 +3181,7 @@ class ZeCollector {
           }
           ProcessAllCommandsSubmitted(nullptr);  // make sure commands submitted already are processed
         }
-        for (auto& command : it->second->commands_) {
-          if (command->event_) {
-            event_cache_.ReleaseEvent(command->event_);
-          }
-        }
-        it->second->commands_.clear();
+        ReleaseRecordedCommands(it->second->commands_, it->second->metric_queries_);
         it->second->event_to_timestamp_seq_.clear();
         it->second->num_timestamps_ = 0;
         it->second->num_timestamps_on_event_reset_ = 0;
@@ -3154,7 +3195,6 @@ class ZeCollector {
           }
           it->second->timestamps_on_commands_completion_ = nullptr;
         }
-        it->second->device_global_timestamps_.clear();
         it->second->num_device_global_timestamps_ = 0;
       }
     }
@@ -4609,30 +4649,7 @@ class ZeCollector {
 
   // Release all resources owned by a ZeGraph (events, metric queries, commands)
   void ReleaseGraphResources(ZeGraph& graph_info) {
-    for (auto* cmd : graph_info.commands_) {
-      if (cmd != nullptr) {
-        if (cmd->event_ != nullptr) {
-          event_cache_.ReleaseEvent(cmd->event_);
-          cmd->event_ = nullptr;
-        }
-        delete cmd;
-      }
-    }
-    for (auto* mq : graph_info.metric_queries_) {
-      if (mq != nullptr) {
-        if (mq->metric_query_event_ != nullptr) {
-          event_cache_.ReleaseEvent(mq->metric_query_event_);
-          mq->metric_query_event_ = nullptr;
-        }
-        if (mq->metric_query_ != nullptr) {
-          query_pools_.PutQuery(mq->metric_query_);
-          mq->metric_query_ = nullptr;
-        }
-        delete mq;
-      }
-    }
-    graph_info.commands_.clear();
-    graph_info.metric_queries_.clear();
+    ReleaseRecordedCommands(graph_info.commands_, graph_info.metric_queries_);
   }
 
   // Called when zeExecutableGraphDestroyExp succeeds - cleanup executable graph mapping
@@ -5698,15 +5715,25 @@ class ZeCollector {
     }
   }
 
+  static void OnEnterCommandListDestroy(
+    ze_command_list_destroy_params_t* params, void* global_data, void** instance_data) {
+    auto* collector = reinterpret_cast<ZeCollector*>(global_data);
+    const std::shared_lock<std::shared_mutex> lock(collector->command_lists_mutex_);
+    auto it = collector->command_lists_.find(*params->phCommandList);
+    // Capture an opaque generation, not a pointer that creation could retire.
+    *instance_data = it == collector->command_lists_.end() ? nullptr :
+        reinterpret_cast<void*>(it->second->generation_);
+  }
+
   static void OnExitCommandListDestroy(
     ze_command_list_destroy_params_t* params,
-    ze_result_t result, void* global_data, void** /* instance_data */) {
+    ze_result_t result, void* global_data, void** instance_data) {
 
     if (result == ZE_RESULT_SUCCESS) {
       UNITRACE_ASSERT(*params->phCommandList != nullptr);
       ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
       collector->ProcessCommandsSubmitted(nullptr);
-      collector->DestroyCommandList(*params->phCommandList);
+      collector->DestroyCommandList(*params->phCommandList, reinterpret_cast<uintptr_t>(*instance_data));
     }
   }
 
@@ -6407,6 +6434,8 @@ typedef struct _zex_kernel_register_file_size_exp_t {
 
   mutable std::shared_mutex command_lists_mutex_;
   std::map<ze_command_list_handle_t, ZeCommandList *> command_lists_;
+  uintptr_t command_list_generation_ = 0;
+  std::vector<std::unique_ptr<ZeCommandList>> retired_command_lists_;
 
   std::set<std::pair<ze_context_handle_t, ze_device_handle_t>> metric_activations_;
 

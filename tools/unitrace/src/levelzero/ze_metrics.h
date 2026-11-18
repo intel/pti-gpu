@@ -508,7 +508,17 @@ class ZeMetricProfiler {
     for (auto [handle, device] : device_descriptors_) {
       delete device->metricsManager_;
       device->metricsManager_ = nullptr;
+      delete device;
     }
+    device_descriptors_.clear();
+    for (auto context : metric_contexts_) {
+      auto status = ZE_FUNC(zeContextDestroy)(context);
+      if (status != ZE_RESULT_SUCCESS) {
+        std::cerr << "[WARNING] Failed to destroy metric sampling context (status = 0x"
+                  << std::hex << status << std::dec << ")" << std::endl;
+      }
+    }
+    metric_contexts_.clear();
   }
 
   ZeMetricProfiler(const ZeMetricProfiler& that) = delete;
@@ -801,6 +811,8 @@ class ZeMetricProfiler {
 
         if (group == nullptr) {
           std::cerr << "[WARNING] Metric group " << metric_group << " is not found on device : " << desc->device_id_ << std::endl;
+          delete desc->metricsManager_;
+          delete desc;
           continue;
         }
 

@@ -24,6 +24,7 @@ they call Level Zero.
 | `fuzz_kernel_props` | `.kprops` / `.ktime` in `UNITRACE_DataDir` | `ze_metrics.h` `ReadKernelPropsRecord`, `ReadKernelTimeRecord` |
 | `fuzz_cli_args` | Command line | `cli_options.h` `ParseArgs`, `JsonEscape` |
 | `fuzz_kernel_filter` | `--include/--exclude-kernels[-file]` | `ze_collector.h` `ParseFilterList` |
+| `fuzz_collector_lifetime` | Bounded descriptor queue transitions, trace-buffer finalization and metric-payload copies; deterministic command-list reuse/retirement checks with a stubbed Level Zero table | `ZeDeviceSubmissions`, `ZeCommandList`, collector lifecycle callbacks, `SweepKernelProfiles`, `TraceBuffer`, `ClTraceBuffer` |
 | `fuzz_sample_lists` | `--devices/--ranks-to-sample`, `PMI_SIZE`, `PMI_RANK`, ... | `utils_ze.h` `ParseDeviceList`, `ParseRankList` |
 | `fuzz_kmd_trace` | bpftrace output for `--chrome-kmd-logging` | `unitrace.cc` `ReadKmdEvent`, `KmdEventToJson` |
 | `fuzz_analyzeperfmetrics` | Metric CSV | `analyzeperfmetrics.py` (also the `perfdashboard.py` read path) |

@@ -40,6 +40,10 @@ INTERFACES = {
                  "src/utils/cli_options.h ParseArgs, Lookup, JsonEscape", "C++", "libFuzzer"),
     "kernel_filter": ("--include-kernels / --exclude-kernels strings and their -file contents",
                       "src/levelzero/ze_collector.h ParseFilterList", "C++", "libFuzzer"),
+    "collector_lifetime": ("Host descriptor queues, trace-buffer finalization, copied metric payloads and stubbed command-list reuse/retirement",
+                           "src/levelzero/ze_collector.h ZeDeviceSubmissions, ZeCommandList, SweepKernelProfiles; "
+                           "src/chromelogger.h TraceBuffer, ClTraceBuffer",
+                           "C++", "libFuzzer"),
     "sample_lists": ("--devices-to-sample, --ranks-to-sample and the MPI launcher environment "
                      "(PMI_SIZE, PMIX_SIZE, OMPI_*_SIZE, PMI_RANK, PMIX_RANK)",
                      "src/utils/utils_ze.h ParseDeviceList, ParseRankList; utils_host.h ToInt",

@@ -288,6 +288,9 @@ UnitraceGetLevelZeroHeaders(unitrace_tool ${LEVEL_ZERO_COMMIT_ID})
 
 FindHeadersPath(unitrace_tool "${PROJECT_SOURCE_DIR}/scripts/gen_tracing_common_header.py" "common_header.gen" gen_common_header)
 FindHeadersPath(unitrace_tool "${PROJECT_SOURCE_DIR}/scripts/gen_tracing_callbacks.py" "tracing.gen" gen_tracing_header)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tracing.gen" APPEND
+  DEPENDS "${PROJECT_SOURCE_DIR}/src/levelzero/ze_collector.h"
+          "${PROJECT_SOURCE_DIR}/scripts/gen_tracing_callbacks.py")
 FindHeadersPath(unitrace_tool "${PROJECT_SOURCE_DIR}/scripts/gen_l0_loader.py" "l0_loader.gen" gen_l0_loader_header)
 
 # gen_l0_loader_header needs extensions from unitrace_compute_runtime_headers
