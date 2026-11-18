@@ -136,7 +136,7 @@ class BridgeTest(unittest.TestCase):
             idle = socket.create_connection(("localhost", server.port), timeout=2)
             try:
                 for path, expected in (("/host/0/7/3/9", 302),
-                                       ("/host.intel.com/1/7/3/9", 302),
+                                       ("/host.example.com/1/7/3/9", 302),
                                        ("/perfdashboard?gid=9", 200),
                                        ("/host/0/7/3/invalid", 400),
                                        ("/host/0/7/x/9", 400),
