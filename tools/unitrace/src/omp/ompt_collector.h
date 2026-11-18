@@ -470,7 +470,7 @@ static void on_ompt_callback_implicit_task(
       return;
     }
     auto event_id = static_cast<uint64_t>(OmptEventID::ImplicitTask);
-    OmpArgs args;
+    OmpArgs args{};
     args.ompt = omptrec;
     ompt_collector->Log(event_id, omptrec.time, &args);
   }
@@ -516,7 +516,7 @@ static void on_ompt_callback_task_create(
     int has_dependences,
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
-  OmpArgs args;
+  OmpArgs args{};
   args.ompt.type = ompt_callback_task_create;
   args.ompt.record.task_create.new_task_id = ompt_get_unique_id();
   new_task_data->value = args.ompt.record.task_create.new_task_id;
@@ -558,7 +558,7 @@ static void on_ompt_callback_dispatch(
     ompt_dispatch_t kind,
     ompt_data_t instance) {
   UNI_OMPT_CHECK_COLLECTOR();
-  OmpArgs args;
+  OmpArgs args{};
   args.ompt.type = ompt_callback_dispatch;
   args.ompt.record.dispatch.kind = kind;
   switch (kind) {
@@ -632,7 +632,7 @@ static void on_ompt_callback_task_dependence(
     ompt_data_t *first_task_data,
     ompt_data_t *second_task_data) {
   UNI_OMPT_CHECK_COLLECTOR();
-  OmpArgs args;
+  OmpArgs args{};
   args.ompt.type = ompt_callback_task_dependence;
   args.ompt.record.task_dependence.src_task_id = first_task_data->value;
   args.ompt.record.task_dependence.sink_task_id = second_task_data->value;

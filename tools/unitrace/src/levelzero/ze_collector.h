@@ -2918,7 +2918,7 @@ class ZeCollector {
 
         if (options_.metric_query || options_.metric_stream) {
           for (uint32_t i = 0; i < count; i++) {
-            ZeKernelProfileTimestamps ts;
+            ZeKernelProfileTimestamps ts{};
 
             ts.subdevice_id = i;
 
@@ -2945,7 +2945,7 @@ class ZeCollector {
         }
 
         if (options_.metric_query || options_.metric_stream) {
-          ZeKernelProfileTimestamps ts;
+          ZeKernelProfileTimestamps ts{};
 
           ts.metric_start = timestamp.global.kernelStart;
           ts.metric_end = timestamp.global.kernelEnd;
@@ -2959,7 +2959,7 @@ class ZeCollector {
       }
     } else {
       if (options_.metric_query || options_.metric_stream) {
-        ZeKernelProfileTimestamps ts;
+        ZeKernelProfileTimestamps ts{};
 
         ts.metric_start = timestamp.global.kernelStart;
         ts.metric_end = timestamp.global.kernelEnd;
