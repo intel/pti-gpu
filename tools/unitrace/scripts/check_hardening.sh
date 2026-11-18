@@ -8,8 +8,11 @@
 #   usage: scripts/check_hardening.sh <binary>...
 # Checks: RELRO (PT_GNU_RELRO), stack canary (for binaries large enough to
 # have protectable frames), non-executable stack, CET IBT+SHSTK property,
-# PIE for executables. Every file is checked; the exit status is non-zero if
-# any check failed. x86-64 ELF and GNU binutils/coreutils only.
+# PIE for executables. The collector (libunitrace_tool.so) must also carry
+# no link-time dependency on libxptifw: it resolves the XPTI dispatcher at run
+# time so one binary works across oneAPI releases whose libxptifw SONAME
+# differs. Every file is checked; the exit status is non-zero if any check
+# failed. x86-64 ELF and GNU binutils/coreutils only.
 set -uo pipefail
 rc=0
 fail() { echo "FAIL $1: $2"; rc=1; frc=1; }
@@ -27,6 +30,11 @@ for f in "$@"; do
   elif grep -q 'Type:.*DYN' <<<"$h"; then kind="PIE executable"; ok+=(PIE)
   else kind="executable"; fail "$f" "not PIE (ET_EXEC)"; fi
   grep -qE '\b__[a-z_]+_chk\b' <<<"$s" && ok+=(FORTIFY)
+  if [ "$(basename "$f")" = libunitrace_tool.so ]; then
+    if grep NEEDED <<<"$d" | grep -q libxptifw; then fail "$f" "links libxptifw (NEEDED); the dispatcher must be resolved at run time"
+    elif grep -E '\bUND\b' <<<"$s" | grep -qE '\bxpti[A-Za-z]+'; then fail "$f" "undefined xpti* symbol; call the dispatcher through XptiFramework"
+    else ok+=(no-xptifw-link); fi
+  fi
   [ $frc -eq 0 ] && echo "OK   $f ($kind): ${ok[*]}"
 done
 exit $rc

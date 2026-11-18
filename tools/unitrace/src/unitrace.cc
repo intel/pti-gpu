@@ -239,10 +239,13 @@ static Status OnXptiLogging(ArgParseState&, const CliOption& o, const char*) {
   utils::SetEnv("XPTI_TRACE_ENABLE", "1");
 #ifdef _WIN32
   utils::SetEnv("XPTI_SUBSCRIBERS", "unitrace_tool.dll");
-  utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", "xptifw.dll");
+  if (utils::GetEnv("XPTI_FRAMEWORK_DISPATCHER").empty()) {
+    utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", "xptifw.dll");
+  }
 #else /* _WIN32 */
   utils::SetEnv("XPTI_SUBSCRIBERS", "libunitrace_tool.so");
-  utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", "libxptifw.so");
+  // XPTI_FRAMEWORK_DISPATCHER is chosen in SetXptiDispatcher() once the
+  // child's LD_LIBRARY_PATH is final.
 #endif /* _WIN32 */
   return Status::Ok;
 }
@@ -1304,6 +1307,49 @@ static void DumpKmdTraceData(std::string& raw_data_file) {
 
 // The fuzz targets include this file to reach its parsers, and bring their own main.
 #ifndef UNITRACE_FUZZ
+#if BUILD_WITH_XPTI && !defined(_WIN32)
+// Export the name the SYCL runtime loads the XPTI dispatcher under. oneAPI
+// 2026.2 gave libxptifw a SOVERSION, so a runtime-only install ships only
+// libxptifw.so.1 while 2026.1 ships only libxptifw.so. Look over the
+// LD_LIBRARY_PATH the child is about to receive (the launcher's own loader
+// search path was fixed at startup and misses e.g. the appended
+// $VIRTUAL_ENV/lib), then fall back to the loader for ld.so.cache and the
+// default directories. A value already in the environment is respected.
+static void SetXptiDispatcher() {
+  if (utils::GetEnv("XPTI_TRACE_ENABLE") != "1" ||
+      !utils::GetEnv("XPTI_FRAMEWORK_DISPATCHER").empty()) {
+    return;
+  }
+
+  static const char* const candidates[] = {"libxptifw.so", "libxptifw.so.1"};
+
+  for (const std::string& dir : utils::SplitString(utils::GetEnv("LD_LIBRARY_PATH"), ':')) {
+    if (dir.empty()) {
+      continue;
+    }
+    for (const char* name : candidates) {
+      if (access((dir + "/" + name).c_str(), R_OK) == 0) {
+        utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", name);
+        return;
+      }
+    }
+  }
+
+  for (const char* name : candidates) {
+    void* handle = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+    if (handle != nullptr) {
+      dlclose(handle);
+      utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", name);
+      return;
+    }
+  }
+
+  std::cerr << "[WARNING] XPTI dispatcher (libxptifw.so or libxptifw.so.1) not found on the library path; "
+               "SYCL runtime tracing will be unavailable" << std::endl;
+  utils::SetEnv("XPTI_FRAMEWORK_DISPATCHER", candidates[0]);
+}
+#endif /* BUILD_WITH_XPTI && !_WIN32 */
+
 int main(int argc, char *argv[]) {
   if (argc < 2) {
     Usage(argv[0]);
@@ -1533,6 +1579,10 @@ int main(int argc, char *argv[]) {
     }
     utils::SetEnv("LD_LIBRARY_PATH", ld_library_path.c_str());
   }
+
+#if BUILD_WITH_XPTI
+  SetXptiDispatcher();
+#endif
 
   utils::SetEnv("LD_PRELOAD", preload.c_str());
 

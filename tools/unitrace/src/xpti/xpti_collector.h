@@ -12,6 +12,12 @@
 #include "utils/utils.h"
 #include "xpti/xpti_trace_framework.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -20,6 +26,75 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+
+// The dispatcher entry points this collector calls, resolved at run time from
+// the dispatcher that loaded us (XPTI_SUBSCRIBERS) instead of linking
+// libxptifw: its SONAME changed between oneAPI releases (libxptifw.so ->
+// libxptifw.so.1 in 2026.2), and a link-time NEEDED on it tied the collector
+// to one release.
+struct XptiFramework {
+  decltype(&xptiRegisterStream) RegisterStream = nullptr;
+  decltype(&xptiRegisterCallback) RegisterCallback = nullptr;
+
+  bool Loaded() const { return RegisterStream && RegisterCallback; }
+
+  static const XptiFramework& Get() {
+    static const XptiFramework fw = Resolve();
+    return fw;
+  }
+
+ private:
+  // Handle of the already-loaded dispatcher, without loading anything new.
+  // XPTI_FRAMEWORK_DISPATCHER is the name the SYCL runtime loaded it under;
+  // the default names cover a process that was set up without it.
+  static void* DispatcherHandle() {
+    std::string env = utils::GetEnv("XPTI_FRAMEWORK_DISPATCHER");
+#if defined(_WIN32)
+    const char* names[] = {env.c_str(), "xptifw.dll"};
+    for (const char* name : names) {
+      if (name[0] == '\0') continue;
+      HMODULE h = GetModuleHandleA(name);
+      if (h) return reinterpret_cast<void*>(h);
+    }
+#else
+    const char* names[] = {env.c_str(), "libxptifw.so.1", "libxptifw.so"};
+    for (const char* name : names) {
+      if (name[0] == '\0') continue;
+      void* h = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+      if (h) return h;
+    }
+#endif
+    return nullptr;
+  }
+
+  template <typename F>
+  static F Sym(void* handle, const char* name) {
+#if defined(_WIN32)
+    FARPROC p = GetProcAddress(reinterpret_cast<HMODULE>(handle), name);
+    return reinterpret_cast<F>(p);
+#else
+    return reinterpret_cast<F>(dlsym(handle, name));
+#endif
+  }
+
+  static XptiFramework Resolve() {
+    XptiFramework fw;
+    void* h = DispatcherHandle();
+    if (!h) {
+      std::cerr << "[WARNING] XPTI dispatcher is not loaded; SYCL runtime tracing is disabled" << std::endl;
+      return fw;
+    }
+    fw.RegisterStream = Sym<decltype(fw.RegisterStream)>(h, "xptiRegisterStream");
+    fw.RegisterCallback = Sym<decltype(fw.RegisterCallback)>(h, "xptiRegisterCallback");
+#if !defined(_WIN32)
+    dlclose(h);  // drops only the reference RTLD_NOLOAD took; the dispatcher stays loaded
+#endif
+    if (!fw.Loaded()) {
+      std::cerr << "[WARNING] XPTI dispatcher does not export the expected entry points; SYCL runtime tracing is disabled" << std::endl;
+    }
+    return fw;
+  }
+};
 
 XPTI_CALLBACK_API void xptiTraceFinish(const char* stream_name);
 XPTI_CALLBACK_API void tpCallback(uint16_t TraceType,
@@ -95,36 +170,40 @@ void xptiTraceInit(unsigned int /* major_version */, unsigned int /* minor_versi
   bool is_ur_stream = (stream == "ur.call");
 
   if ((is_syclrt_stream && syclrt_logging) || (is_ur_stream && ur_logging)) {
-    uint8_t stream = xptiRegisterStream(stream_name);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_with_args_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_with_args_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::task_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::task_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::wait_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::wait_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::barrier_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::barrier_end, tpCallback);
+    const XptiFramework& fw = XptiFramework::Get();
+    if (!fw.Loaded()) {
+      return;
+    }
+    uint8_t stream = fw.RegisterStream(stream_name);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_with_args_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::function_with_args_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::task_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::task_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::wait_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::wait_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::barrier_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::barrier_end, tpCallback);
 
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::graph_create, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::node_create, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::edge_create, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::graph_create, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::node_create, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::edge_create, tpCallback);
 
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::region_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::region_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::lock_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::lock_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::transfer_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::transfer_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::thread_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::thread_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::signal, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::region_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::region_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::lock_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::lock_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::transfer_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::transfer_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::thread_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::thread_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::signal, tpCallback);
 
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_alloc_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_alloc_end, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_release_begin, tpCallback);
-    xptiRegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_release_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_alloc_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_alloc_end, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_release_begin, tpCallback);
+    fw.RegisterCallback(stream, (uint16_t)xpti::trace_point_type_t::mem_release_end, tpCallback);
 
   } else {
     // handle other streams;

@@ -188,16 +188,13 @@ if (WIN32)
 endif()
 
 if (BUILD_WITH_XPTI)
+  # Headers only. The collector resolves the dispatcher's entry points at run
+  # time (see src/xpti/xpti_collector.h), so it carries no link-time dependency
+  # on libxptifw and its SONAME, which differs between oneAPI releases.
   find_package(Xptifw REQUIRED)
   if (Xptifw_FOUND)
     message(STATUS "XPTI found")
     target_include_directories(unitrace_tool PRIVATE "${Xptifw_INCLUDE_DIR}")
-    target_link_directories(unitrace_tool PRIVATE "${Xptifw_LIBRARY_DIR}")
-    if(WIN32)
-      target_link_libraries(unitrace_tool ${Xptifw_LIBRARY})
-    else()
-      target_link_libraries(unitrace_tool xptifw)
-    endif()
   endif()
 endif()
 
