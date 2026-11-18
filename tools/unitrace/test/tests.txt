@@ -208,6 +208,19 @@ command           = cpp_test/windows_cmdline/check_windows_cmdline.py {bin}
 requires          = none
 defaults-scenario = False
 
+# A fresh thread whose first Level Zero call destroys an unsignaled event /
+# resets an event on an immediate list; the collector must not deadlock on
+# its own lock while creating that thread's state.
+[event_thread_destroy]
+command  = run_test.py event_thread
+scenario = -s
+scenario = --chrome-kernel-logging
+
+[event_thread_reset]
+command  = run_test.py event_thread -r
+scenario = -s
+scenario = --chrome-kernel-logging
+
 [event_reset_immediate_cl]
 command  = run_test.py event_reset -- -im
 scenario = -h

@@ -1043,6 +1043,9 @@ struct ZeDeviceSubmissions {
   }
 };
 
+// First use on a thread constructs this and takes global_device_submissions_mutex_
+// exclusively: never first-touch it while holding that lock (the IsFinalized()
+// guards at the call sites do the first touch before any lock is taken).
 thread_local ZeDeviceSubmissions local_device_submissions_;
 
 struct ZeKernelCommandProperties {
@@ -3407,22 +3410,24 @@ class ZeCollector {
       }
       else {
         // Event is not signaled on destroy, removing associated commands
-        global_device_submissions_mutex_.lock_shared();
-        // discard event associated staged commands
-        local_device_submissions_.RevertStagedKernelCommandAndMetricQueriesForEvent(*(params->phEvent));
-        // discard event associated submitted commands
-        auto it_cmd = local_device_submissions_.commands_submitted_.begin();
-        while (it_cmd != local_device_submissions_.commands_submitted_.end()) {
-          ZeCommand *command = *it_cmd;
-          if (command->event_ == *(params->phEvent)) {
-            std::cerr << "[INFO] Remove command from submitted commands on event destroy" << std::endl;
-            local_device_submissions_.commands_free_pool_.push_back(command);
-            it_cmd = local_device_submissions_.commands_submitted_.erase(it_cmd);
-            continue;
+        if (!local_device_submissions_.IsFinalized()) {  // also the first touch; see local_device_submissions_
+          global_device_submissions_mutex_.lock_shared();
+          // discard event associated staged commands
+          local_device_submissions_.RevertStagedKernelCommandAndMetricQueriesForEvent(*(params->phEvent));
+          // discard event associated submitted commands
+          auto it_cmd = local_device_submissions_.commands_submitted_.begin();
+          while (it_cmd != local_device_submissions_.commands_submitted_.end()) {
+            ZeCommand *command = *it_cmd;
+            if (command->event_ == *(params->phEvent)) {
+              std::cerr << "[INFO] Remove command from submitted commands on event destroy" << std::endl;
+              local_device_submissions_.commands_free_pool_.push_back(command);
+              it_cmd = local_device_submissions_.commands_submitted_.erase(it_cmd);
+              continue;
+            }
+            ++it_cmd;
           }
-          ++it_cmd;
+          global_device_submissions_mutex_.unlock_shared();
         }
-        global_device_submissions_mutex_.unlock_shared();
         // Non immediate command list
         collector->command_lists_mutex_.lock();
         auto it = collector->command_lists_.begin();
@@ -5483,42 +5488,43 @@ class ZeCollector {
     if (!(collector->reset_event_on_device_)) {
       return;
     }
+    // First touch before any lock; see local_device_submissions_.
+    const bool thread_finalized = local_device_submissions_.IsFinalized();
 
     collector->command_lists_mutex_.lock();
     auto it = collector->command_lists_.find(*(params->phCommandList));
-    if (it != collector->command_lists_.end()) {
-      if (it->second->immediate_) {
-        if (!it->second->in_order_) {
-          std::cerr << "[WARNING] Event reset in out-of-order immediate command list" << std::endl;
+    if (it != collector->command_lists_.end() && it->second->immediate_) {
+      if (thread_finalized) {
+        collector->command_lists_mutex_.unlock();
+        return;
+      }
+      if (!it->second->in_order_) {
+        std::cerr << "[WARNING] Event reset in out-of-order immediate command list" << std::endl;
+      }
+      // Immediate command list: if a submitted command on this list signals the
+      // event, wait for it and process the submitted commands. The scan takes
+      // the shared lock briefly; the wait and the processing run with no lock
+      // held, so other threads can still submit work (and signal the event),
+      // and ProcessCommandsSubmitted() takes the shared lock itself.
+      collector->command_lists_mutex_.unlock();
+      bool event_in_use = false;
+      global_device_submissions_mutex_.lock_shared();
+      for (ZeCommand *command : local_device_submissions_.commands_submitted_) {
+        if (command->command_list_ == *(params->phCommandList) && command->event_ == *(params->phEvent)) {
+          event_in_use = true;
+          break;
         }
-        // handle immediate command list
-        global_device_submissions_mutex_.lock_shared();
-        auto it_cmd = local_device_submissions_.commands_submitted_.begin();
-        bool process_commands = false;
-        while (it_cmd != local_device_submissions_.commands_submitted_.end()) {
-          ZeCommand *command = *it_cmd;
-          if (command->command_list_ == *(params->phCommandList)) {
-            // check if reset event is associated with any command
-            if (command->event_ == *(params->phEvent)) {
-                // found a command associated with this event
-                // wait for the event to be signaled before processing commands
-                auto status = ZE_FUNC(zeEventHostSynchronize)(command->event_, UINT64_MAX);
-                if (status != ZE_RESULT_SUCCESS) {
-                  process_commands = false;
-                  std::cerr << "[ERROR] Failed to synchronize event when tracing event reset on device" << std::endl;
-                  break;
-                }
-                process_commands = true;
-            }
-          }
-          ++it_cmd;
-        }
-        if (process_commands) {
-          // Associated commands found for immediate command list, process them
+      }
+      global_device_submissions_mutex_.unlock_shared();
+      if (event_in_use) {
+        auto status = ZE_FUNC(zeEventHostSynchronize)(*(params->phEvent), UINT64_MAX);
+        if (status != ZE_RESULT_SUCCESS) {
+          std::cerr << "[ERROR] Failed to synchronize event when tracing event reset on device" << std::endl;
+        } else {
           collector->ProcessCommandsSubmitted(nullptr);
         }
-        global_device_submissions_mutex_.unlock_shared();
       }
+      return;
     }
 
     if ((it != collector->command_lists_.end()) && !(it->second->immediate_)) {
