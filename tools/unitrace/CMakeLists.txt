@@ -136,6 +136,9 @@ option(BUILD_WITH_PERFETTO "Build with support for Perfetto protobuf trace outpu
 # The fuzz targets (test/fuzz/cpp, clang only) include the unitrace sources, so they build
 # here, against the same include paths and generated headers as unitrace.
 option(UNITRACE_BUILD_FUZZ "Build the libFuzzer targets in test/fuzz/cpp" OFF)
+# README.md is installed with the product. For the open-source release the text it
+# marks with OSS-STRIP-BEGIN / OSS-STRIP-END is left out (cmake/OssStrip.cmake).
+option(UNITRACE_OSS_STRIP_DOCS "Install README.md without its OSS-STRIP-BEGIN/END blocks" OFF)
 if (BUILD_WITH_PERFETTO)
   include(${PROJECT_SOURCE_DIR}/cmake/Perfetto.cmake)
   SetupPerfetto()  # clears BUILD_WITH_PERFETTO (degrade to JSON-only) on any failure
@@ -501,4 +504,24 @@ install(FILES ${PROJECT_SOURCE_DIR}/third-party-programs.txt
         COMPONENT Unitrace_Runtime)
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/third_party/
         DESTINATION ${UNITRACE_INSTALL_DOCDIR}/third_party
+        COMPONENT Unitrace_Runtime)
+# README.md, generated into the build tree so that the open-source release can
+# install it without the text marked for removal, and the images and example
+# files it refers to, under the same paths as in the repository. The links to
+# them are made relative to the installed README.md.
+include(${PROJECT_SOURCE_DIR}/cmake/OssStrip.cmake)
+unitrace_oss_strip("${PROJECT_SOURCE_DIR}/README.md"
+                     "${PROJECT_BINARY_DIR}/install_docs/README.md"
+                     "${UNITRACE_OSS_STRIP_DOCS}"
+                     /tools/unitrace/doc/images/ /tools/unitrace/examples/kmdprobes/
+                     /tools/unitrace/examples/metricconfig/)
+install(FILES ${PROJECT_BINARY_DIR}/install_docs/README.md
+        DESTINATION ${UNITRACE_INSTALL_DOCDIR}
+        COMPONENT Unitrace_Runtime)
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/doc/images
+        DESTINATION ${UNITRACE_INSTALL_DOCDIR}/doc
+        COMPONENT Unitrace_Runtime)
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/kmdprobes
+                  ${PROJECT_SOURCE_DIR}/examples/metricconfig
+        DESTINATION ${UNITRACE_INSTALL_DOCDIR}/examples
         COMPONENT Unitrace_Runtime)

@@ -5,6 +5,7 @@
 unitrace (command `unitrace`) is a performance tool for Intel(R) oneAPI applications. It traces and profiles host/device activities, interactions, and hardware utilization for
 Intel(R) GPU applications.
 
+<!-- OSS-STRIP-BEGIN -->
 Security properties, secure defaults and the settings that widen the tool's
 reach are described in [doc/secure_deployment.md](doc/secure_deployment.md);
 to report a vulnerability see [SECURITY.md](../../SECURITY.md); how one is
@@ -183,6 +184,8 @@ add `platform`, `scenario`, `skip-scenario` or `options` lines to specialize
 (see the header of tests.txt).
 
 Fuzz harnesses for the inputs unitrace parses are in **test/fuzz/** (see [test/fuzz/README.md](/tools/unitrace/test/fuzz/README.md)).
+
+<!-- OSS-STRIP-END -->
 
 ## Run
 
@@ -1466,9 +1469,11 @@ Once a kernel is determined to be a performance bottleneck, it is time to figure
 
 In an interactive, for example Python, session, the **-t** option can be very useful with the kernel queuing, submission and execution data are output immediately after each kernel completes while your session is active.
 
+<!-- OSS-STRIP-BEGIN -->
 ## License
 
 Unitrace is distributed under the MIT License; see [LICENSE](../../LICENSE).
 The third-party software built into unitrace and its license terms are listed
 in [third-party-programs.txt](third-party-programs.txt). Both files are installed
 to `share/doc/unitrace`.
+<!-- OSS-STRIP-END -->
