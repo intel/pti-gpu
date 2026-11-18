@@ -7,6 +7,7 @@
 #ifndef PTI_TOOLS_UNITRACE_ITT_COLLECTOR_H_
 #define PTI_TOOLS_UNITRACE_ITT_COLLECTOR_H_
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -226,8 +227,11 @@ thread_local std::stack<ThreadTaskDescriptor> task_desc;
 
 thread_local std::map<__itt_event, uint64_t> event_desc;
 
+// Names of the events created with __itt_event_create, indexed by event id, and
+// their count. Both are written under itt_global->mutex; readers take the mutex
+// too, because push_back() may move the names.
 static std::vector<std::string> itt_events;
-static int num_itt_events = 0;
+static std::atomic<int> num_itt_events{0};
 
 static __itt_global *itt_global = NULL;
 
@@ -452,8 +456,8 @@ ITT_EXTERN_C __itt_event ITTAPI __itt_event_create(const char *name, int namelen
 
   __itt_mutex_lock(&(itt_global->mutex));
   itt_events.push_back(std::string(name, namelen));
-  num_itt_events = itt_events.size();
-  int i = num_itt_events - 1;
+  int i = static_cast<int>(itt_events.size()) - 1;
+  num_itt_events.store(i + 1, std::memory_order_release);
   __itt_mutex_unlock(&(itt_global->mutex));
 
   return (__itt_event)i;
@@ -468,8 +472,8 @@ ITT_EXTERN_C int ITTAPI __itt_event_start(__itt_event event) {
     return __itt_error_success;
   }
 
-  if ((event < 0) || (event >= num_itt_events)) { // let it race
-    return __itt_error_no_symbol;  // which error code to return?
+  if ((event < 0) || (event >= num_itt_events.load(std::memory_order_acquire))) {
+    return __itt_error_no_symbol;
   }
 
   uint64_t start = UniTimer::GetHostTimestamp();
@@ -486,25 +490,27 @@ ITT_EXTERN_C int ITTAPI __itt_event_end(__itt_event event) {
   if (!itt_collector->IsCclSummaryOn() && !itt_collector->IsEnableChromeLoggingOn()) {
     return __itt_error_success;
   }
-  if ((event < 0) || (event >= num_itt_events)) { // let it race
-    return __itt_error_no_symbol;  // which error code to return?
+  if ((event < 0) || (event >= num_itt_events.load(std::memory_order_acquire))) {
+    return __itt_error_no_symbol;
   }
 
   auto it = event_desc.find(event);
   if (it != event_desc.end()) {
     uint64_t start = it->second;
     event_desc.erase(it);
-    // trust the event has already been created
-    //__itt_mutex_lock(&(itt_global->mutex));
 
     auto end = UniTimer::GetHostTimestamp();
+
+    __itt_mutex_lock(&(itt_global->mutex));
+    std::string name = itt_events[event];
+    __itt_mutex_unlock(&(itt_global->mutex));
+
     if (itt_collector->IsCclSummaryOn()) {
-      AddFunctionTime(itt_events[event], end-start);
+      AddFunctionTime(name, end-start);
     }
     if (itt_collector->IsEnableChromeLoggingOn()) {
-      itt_collector->Log(itt_events[event].c_str(), start, end, nullptr);
+      itt_collector->Log(name.c_str(), start, end, nullptr);
     }
-    //__itt_mutex_unlock(&(itt_global->mutex));
     return __itt_error_success;
   }
 
