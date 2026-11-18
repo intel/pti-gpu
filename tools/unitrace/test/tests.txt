@@ -196,6 +196,13 @@ command           = cpp_test/metric_config/check_config_node.py {bin}
 requires          = none
 defaults-scenario = False
 
+# README.md as it is installed with the product, and the files it links to.
+# Skipped (77) when the unitrace under test runs from its build tree.
+[installed_readme]
+command           = installed_readme_test.py --unitrace {unitrace}
+requires          = none
+defaults-scenario = False
+
 [sanitize_path]
 command           = cpp_test/sanitize_path/check_sanitize_path.py {bin}
 requires          = none
