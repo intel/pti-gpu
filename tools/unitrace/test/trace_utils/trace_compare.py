@@ -29,7 +29,8 @@ from collections import Counter
 # tools/unitrace, three levels up (test/trace_utils/ -> test/ -> tools/unitrace/).
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _UNITRACE_DIR = os.path.normpath(os.path.join(_THIS_DIR, "..", ".."))
-_BUILD_DIR = os.path.join(_UNITRACE_DIR, "build")
+# $UNITRACE_BUILD_DIR is set by test_unitrace.py to the detected build directory.
+_BUILD_DIR = os.environ.get("UNITRACE_BUILD_DIR") or os.path.join(_UNITRACE_DIR, "build")
 
 
 class Range:

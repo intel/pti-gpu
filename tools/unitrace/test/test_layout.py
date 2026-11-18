@@ -27,7 +27,11 @@ import os
 import platform
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_UNITRACE_BUILD_DIR = os.path.normpath(os.path.join(_HERE, "..", "build"))
+_UNITRACE_SRC_DIR = os.path.normpath(os.path.join(_HERE, ".."))
+# Last-resort build directory when none is detected (the historic default).
+DEFAULT_UNITRACE_BUILD_DIR = os.path.join(_UNITRACE_SRC_DIR, "build")
+# Set by test_unitrace.py so child scripts use the same build directory.
+BUILD_DIR_ENV = "UNITRACE_BUILD_DIR"
 
 
 def exe(name):
@@ -35,21 +39,92 @@ def exe(name):
     return name + ".exe" if platform.system() == "Windows" else name
 
 
+def unitrace_exe_in(build_dir):
+    """unitrace in build_dir (standalone layout) or build_dir/bin (top-level
+    layout); None when neither exists."""
+    for path in (os.path.join(build_dir, exe("unitrace")),
+                 os.path.join(build_dir, "bin", exe("unitrace"))):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+class BuildDirError(SystemExit):
+    """The unitrace build directory cannot be detected unambiguously. A SystemExit,
+    so a script that does not catch it exits with the message instead of a traceback."""
+
+
+_detected_build_dir = None
+
+
+def _is_build_dir(d):
+    return bool(unitrace_exe_in(d)) and os.path.isfile(os.path.join(d, "CMakeCache.txt"))
+
+
+def _inside_repo(d):
+    """True when d is tools/unitrace or below it. Symlinks are resolved so a
+    link cannot make an outside directory look inside."""
+    root = os.path.realpath(_UNITRACE_SRC_DIR)
+    try:
+        return os.path.commonpath([os.path.realpath(d), root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def find_unitrace_build_dir():
+    """Detect the unitrace build directory, first match wins: $UNITRACE_BUILD_DIR,
+    the cwd, its nearest ancestor inside tools/unitrace holding a unitrace build,
+    the only built tools/unitrace/<dir>, else tools/unitrace/build.
+
+    The harness executes the unitrace it finds, so the search never leaves the
+    directories the user chose (the cwd) or controls (tools/unitrace): an ancestor
+    such as /tmp may be writable by others (CWE-427). Raises BuildDirError when
+    several tools/unitrace/<dir> builds exist, rather than guessing which one to test."""
+    global _detected_build_dir
+    if _detected_build_dir:
+        return _detected_build_dir
+    found = os.environ.get(BUILD_DIR_ENV)
+    if not found:
+        d = os.getcwd()
+        while True:
+            if _is_build_dir(d):
+                found = d
+                break
+            parent = os.path.dirname(d)
+            if parent == d or not _inside_repo(parent):
+                break
+            d = parent
+    if not found:
+        candidates = sorted(
+            d for d in (os.path.join(_UNITRACE_SRC_DIR, e) for e in os.listdir(_UNITRACE_SRC_DIR))
+            if os.path.isdir(d) and _is_build_dir(d))
+        if len(candidates) > 1:
+            listing = "".join(f"\n[ERROR]   {d}" for d in candidates)
+            raise BuildDirError(
+                f"[ERROR] Several unitrace builds found:{listing}\n"
+                f"[ERROR] Pass --unitrace-build-dir <build directory> or set ${BUILD_DIR_ENV}.")
+        if candidates:
+            found = candidates[0]
+    _detected_build_dir = os.path.abspath(found) if found else DEFAULT_UNITRACE_BUILD_DIR
+    return _detected_build_dir
+
+
 def unitrace_build_dir(build_dir=None):
-    return os.path.abspath(build_dir) if build_dir else DEFAULT_UNITRACE_BUILD_DIR
+    return os.path.abspath(build_dir) if build_dir else find_unitrace_build_dir()
 
 
 def default_build_dir_error(build_dir=None):
-    """Error message when no build directory was given and the default
-    tools/unitrace/build holds no unitrace (e.g. unitrace was built from the
-    repository top level). Installing there would create a stray build/ that
+    """Error message when no build directory was given and the detected one
+    holds no unitrace. Installing there would create a stray build/ that
     contains only test/; None when the build directory is usable."""
-    if build_dir or os.path.exists(os.path.join(DEFAULT_UNITRACE_BUILD_DIR, exe("unitrace"))):
+    resolved = unitrace_build_dir(build_dir)
+    if build_dir or unitrace_exe_in(resolved):
         return None
-    return (f"[ERROR] No unitrace found in the default build directory "
-            f"{DEFAULT_UNITRACE_BUILD_DIR}. If unitrace was built elsewhere (e.g. "
-            f"the repository top-level build), pass --unitrace-build-dir <that "
-            f"build directory>; otherwise build tools/unitrace first.")
+    return (f"[ERROR] No unitrace found in the build directory {resolved}. "
+            f"Searched ${BUILD_DIR_ENV}, the current directory and its parents inside "
+            f"{_UNITRACE_SRC_DIR}, and "
+            f"{_UNITRACE_SRC_DIR}/*. Pass --unitrace-build-dir <build directory> "
+            f"(and --unitrace-exe if needed), or build tools/unitrace first.")
 
 
 def test_root(build_dir=None):

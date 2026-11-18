@@ -95,7 +95,7 @@ jobs:
           python -m venv fuzz_venv
           source fuzz_venv/bin/activate
           python -m pip install atheris -r ../requirements.txt
-          python ./test_unitrace.py --test-group cpp-test
+          python ./test_unitrace.py --test-group cpp-test --unitrace-build-dir ../build
 
       - name: Unitrace-trace-format
         working-directory: tools/unitrace/test
@@ -106,7 +106,7 @@ jobs:
           python -m venv venv
           source venv/bin/activate
           python -m pip install -r requirements.txt
-          python ./trace_format_test.py
+          python ./trace_format_test.py --unitrace-build-dir ../build
 
       - name: Python Environment Setup
         uses: actions/setup-python@v5
@@ -120,7 +120,7 @@ jobs:
            source venv/bin/activate
            python -m pip install --upgrade setuptools wheel
            python -m pip install --no-cache-dir torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu
-           python ./test_unitrace.py --test-group python-test
+           python ./test_unitrace.py --test-group python-test --unitrace-build-dir ../build
 
       - name: Build-and-test-sysmon
         if: contains(fromJSON(matrix.tags), 'PVC')
@@ -175,7 +175,7 @@ jobs:
           @echo off
           call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
           rem The workspace path is long; keep unitrace output under MAX_PATH
-          python ./test_unitrace.py --output-dir "%RUNNER_TEMP%\ut"
+          python ./test_unitrace.py --unitrace-build-dir ..\build --output-dir "%RUNNER_TEMP%\ut"
 
       - name: Unitrace-trace-format
         working-directory: tools/unitrace/test
@@ -187,7 +187,7 @@ jobs:
           python -m venv venv
           call venv\Scripts\activate.bat
           python -m pip install -r requirements.txt
-          python ./trace_format_test.py
+          python ./trace_format_test.py --unitrace-build-dir ..\build
 
       - name: Print output files on failure
         if: failure()

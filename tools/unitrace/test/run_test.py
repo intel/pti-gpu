@@ -117,7 +117,9 @@ def contains_non_whitespace(path):
 
 def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_prog, test_bin_dir, test_output_dir, use_mpiexec=False, num_ranks=1, specific_test_case=None, unitrace_exe_override=None, skip_golden_compare=False, results_subdir=None, signal_name=None, signal_after=None):
     is_python_test = test_case_name.find("python") != -1
-    unitrace_exe = cmake_root_path + "/../../build/" + test_layout.exe("unitrace")
+    build_dir = test_layout.unitrace_build_dir()
+    unitrace_exe = (test_layout.unitrace_exe_in(build_dir)
+                      or os.path.join(build_dir, test_layout.exe("unitrace")))
     test_case = test_layout.workload_exe(test_bin_dir, test_case_name).replace("\\", "/")
 
     if is_python_test:
@@ -596,10 +598,10 @@ def main():
                              'Defaults to cpp_test next to this script, or python_test for python tests.')
     parser.add_argument('--test-bin-dir', type=str, default=None,
                         help='Directory holding the installed test binaries '
-                             '(default: tools/unitrace/build/test/bin)')
+                             '(default: <unitrace build>/test/bin)')
     parser.add_argument('--output-dir', type=str, default=None,
                         help='Directory for results and metric scratch files '
-                             '(default: tools/unitrace/build/test/output/<cpp_test|python_test>)')
+                             '(default: <unitrace build>/test/output/<cpp_test|python_test>)')
     parser.add_argument('--results-subdir', type=str, default=None,
                         help='Write results under <output-dir>/results/<NAME> (test_unitrace.py '
                              'passes the tests.txt test name) instead of directly in results/')
@@ -607,7 +609,7 @@ def main():
     parser.add_argument('-n', '--num_ranks', type=int, default=1, help='Number of MPI ranks (default: 1)')
     parser.add_argument('-t','--test_case', type=str, default=None, help='Specific test case name (not the test executable name)')
     parser.add_argument('--unitrace-exe', type=str, default=None,
-                        help='Path to the unitrace binary when it is not at <cmake_root>/../../build/unitrace')
+                        help='Path to the unitrace binary (default: the one in the unitrace build directory)')
     parser.add_argument('--skip-golden-compare', action='store_true',
                         help='Skip golden-output content comparisons (for environments without '
                              'validated golden files); execution and output checks still apply')

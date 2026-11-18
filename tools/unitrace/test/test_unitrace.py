@@ -82,6 +82,14 @@ def build(test_dir, test_name=None, unitrace_build_dir=None):
     if not os.path.exists(test_dir):
         raise FileNotFoundError(f"[ERROR] Test directory does not exist: {test_dir}")
 
+    # cpp_test/CMakeLists.txt takes the compilers from $CMPLR_ROOT; configuring
+    # without it caches a broken toolchain (e.g. CMAKE_EXECUTABLE_FORMAT=Unknown).
+    # python_test needs only Python, and CI runs it without sourcing oneAPI.
+    if (os.path.basename(os.path.normpath(test_dir)) == GROUP_DIRS["cpp-test"]
+            and not os.environ.get("CMPLR_ROOT")):
+        print("[ERROR] CMPLR_ROOT is not set; source oneAPI setvars.sh before building the tests.")
+        return 1
+
     # Set up paths
     build_dir = os.path.join(test_dir, "build")
     os.makedirs(build_dir, exist_ok = True)
@@ -295,8 +303,9 @@ def is_fuzz_test(test):
 def resolve_unitrace_exe(test_dir, unitrace_exe=None):
     if unitrace_exe:
         return unitrace_exe
-    exe_name = "unitrace.exe" if platform.system() == "Windows" else "unitrace"
-    return os.path.join(test_dir, "..", "..", "build", exe_name)
+    build_dir = test_layout.unitrace_build_dir()
+    return (test_layout.unitrace_exe_in(build_dir)
+            or os.path.join(build_dir, test_layout.exe("unitrace")))
 
 def build_test_command(test_entry, test_dir, scenario, bin_dir, output_dir, unitrace_exe=None, skip_golden_compare=False, unitrace_build_dir=None):
     """Expands one tests.txt command line for one scenario.
@@ -544,8 +553,8 @@ def parse_arguments():
     parser.add_argument(
         "--test-dir",
         type=str,
-        default=os.getcwd(),
-        help="Path to the test directory. Defaults to the current working directory."
+        default=os.path.dirname(os.path.abspath(__file__)),
+        help="Path to the test directory. Defaults to the directory of this script."
     )
     parser.add_argument(
         "--test-group",
@@ -576,9 +585,8 @@ def parse_arguments():
         "--unitrace-exe",
         type=str,
         default=None,
-        help="Path to the unitrace binary when it is not at the standalone "
-             "location <test-dir>/../build/unitrace (e.g. a top-level build "
-             "or a prebuilt package)."
+        help="Path to the unitrace binary. Defaults to the unitrace of the "
+             "unitrace build directory (<dir>/unitrace or <dir>/bin/unitrace)."
     )
     parser.add_argument(
         "--unitrace-build-dir",
@@ -590,7 +598,10 @@ def parse_arguments():
              "standalone tools/unitrace layout. Forwarded to the workload "
              "configure step as -DUNITRACE_BUILD_ROOT. Test binaries are "
              "installed into <dir>/test/bin and logs and results are written "
-             "to <dir>/test/output. Defaults to tools/unitrace/build."
+             "to <dir>/test/output. Auto-detected when omitted: $UNITRACE_BUILD_DIR, "
+             "the current directory or a parent inside tools/unitrace holding a "
+             "unitrace build, the only built tools/unitrace/<dir> (an error if there "
+             "are several), else tools/unitrace/build."
     )
     parser.add_argument(
         "--output-dir",
@@ -682,6 +693,16 @@ def main():
         args.unitrace_exe = os.path.abspath(args.unitrace_exe)
     if args.unitrace_build_dir:
         args.unitrace_build_dir = os.path.abspath(args.unitrace_build_dir)
+    else:
+        detected = test_layout.find_unitrace_build_dir()
+        # Use it only when it holds unitrace; run_group reports the error otherwise.
+        if test_layout.unitrace_exe_in(detected):
+            args.unitrace_build_dir = detected
+    if args.unitrace_build_dir:
+        if not args.unitrace_exe:
+            args.unitrace_exe = test_layout.unitrace_exe_in(args.unitrace_build_dir)
+        # Child scripts (run_test.py, trace_utils) resolve the same build directory.
+        os.environ[test_layout.BUILD_DIR_ENV] = args.unitrace_build_dir
     args.test_dir = os.path.abspath(args.test_dir)
     return run_group(args, args.test_group)
 

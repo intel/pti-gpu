@@ -34,7 +34,6 @@ import test_layout
 
 # Built executables carry a .exe suffix on Windows
 _EXE = ".exe" if platform.system() == "Windows" else ""
-DEFAULT_UNITRACE = os.path.normpath(os.path.join(HERE, "..", "build", "unitrace" + _EXE))
 BUILD_DIR = os.path.join(HERE, "cpp_test", "build")
 
 
@@ -186,10 +185,11 @@ def compare_scenario(unitrace, name, chrome_flags, app, app_args):
 
 def main():
   ap = argparse.ArgumentParser(description="Compare unitrace json vs protobuf timeline output (same app, two runs).")
-  ap.add_argument("--unitrace", default=DEFAULT_UNITRACE, help="path to built unitrace")
+  ap.add_argument("--unitrace", default=None,
+                  help="path to built unitrace (default: the one in the unitrace build directory)")
   ap.add_argument("--unitrace-build-dir", default=None,
                   help="unitrace build directory; the apps are installed into "
-                       "<dir>/test/bin (default: tools/unitrace/build)")
+                       "<dir>/test/bin (default: auto-detected, see test_unitrace.py)")
   ap.add_argument("--app", default=None, help="single test app to trace (overrides the scenario matrix)")
   ap.add_argument("--scenario", default=None, help="run only the matrix scenario with this name")
   ap.add_argument("--app-args", nargs=argparse.REMAINDER, default=[], help="args for the app (after --)")
@@ -197,6 +197,10 @@ def main():
                   help="do not build the cpp_test apps; use whatever is already built")
   args = ap.parse_args()
 
+  if not args.unitrace:
+    build_dir = test_layout.unitrace_build_dir(args.unitrace_build_dir)
+    args.unitrace = (test_layout.unitrace_exe_in(build_dir)
+                       or os.path.join(build_dir, "unitrace" + _EXE))
   if not os.path.exists(args.unitrace):
     print("[ERROR] unitrace not found at {} (build it first).".format(args.unitrace))
     sys.exit(1)

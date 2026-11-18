@@ -186,6 +186,8 @@ protected:
     // Hook for factories whose output location depends on app_id_ (see
     // ResultDirLoggerFactory). Called by ReopenAfterFork() after SetAppId().
     virtual void OnAppIdChanged() {}
+    // Directory the run's reports are written to; GetDisasmDirPath() puts "asm" there.
+    virtual std::string GetReportDirPath() const { return dir_path_; }
     std::string GetDataDirPath(bool warn = true) const {
         std::string data_dir = utils::GetEnv("UNITRACE_DataDir");
         if (data_dir.empty() && warn) {
@@ -222,6 +224,10 @@ public:
 #endif // _WIN32
     std::vector<std::string> SearchFilesByType(LoggerType type, int32_t device_id) const override;
     void AdjustLoggerTypeAndDeviceId(LoggerType& type, int32_t& device_id) const;
+
+protected:
+    // The directory of the -o file when it has one, since the reports go there.
+    std::string GetReportDirPath() const override;
 
 private:
     const std::string log_file_;

@@ -118,10 +118,10 @@ void LoggerFactory::RemoveDirectoryIfEmpty(const std::string& dir) const {
 // Where the per-kernel assembly files are written. See the declaration for why this
 // is not under UNITRACE_DataDir.
 std::string LoggerFactory::GetDisasmDirPath() const {
-    // dir_path_ is the run's output directory: the result directory in result-dir
-    // mode, and UNITRACE_TraceOutputDir (possibly unset) in legacy mode. Fall back
-    // to the current directory, which is where legacy mode puts its other output.
-    std::string dir = dir_path_.empty() ? std::string(".") : dir_path_;
+    // The result directory, or in legacy mode the -o file's directory, else
+    // UNITRACE_TraceOutputDir; the current directory when none is set.
+    std::string report_dir = GetReportDirPath();
+    std::string dir = report_dir.empty() ? std::string(".") : report_dir;
     dir += "/asm";
     // A result directory is already per-run (app name and pid are in its name), but
     // a legacy output directory is shared, so qualify it there to keep concurrent
@@ -292,6 +292,22 @@ LegacyLoggerFactory::LegacyLoggerFactory(uint32_t app_id, const std::string& log
     if (!dir.empty()) {
         CreateDirectory(dir);
         dir_path_ = dir;
+    }
+}
+
+std::string LegacyLoggerFactory::GetReportDirPath() const {
+    CXX_STD_FILESYSTEM_NAMESPACE::path report(log_file_);
+    if (!report.has_parent_path()) {
+        return dir_path_;
+    }
+    // Resolve before taking the parent: the parent of a drive-relative Windows path
+    // such as "C:file" is "C:", which would put the directory at the drive root
+    // rather than in that drive's current directory. (No error_code overload: the
+    // experimental filesystem has none.)
+    try {
+        return CXX_STD_FILESYSTEM_NAMESPACE::absolute(report).parent_path().string();
+    } catch (const std::exception&) {
+        return report.parent_path().string();
     }
 }
 

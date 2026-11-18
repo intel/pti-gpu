@@ -105,28 +105,35 @@ cmake -DBUILD_WITH_ITT=0 -DBUILD_WITH_XPTI=0 -DBUILD_WITH_MPI=0 -DBUILD_WITH_OPE
 
 ## Test
 
-After unitrace is built, run test_unitrace.py from the test folder. When
-unitrace was built outside the standalone tools/unitrace layout (for example
-the repository's top-level build, which places binaries under `<build>/bin`),
-point the harness at it explicitly:
+After unitrace is built, run test_unitrace.py from any directory. The
+unitrace build directory may have any name; when **--unitrace-build-dir** is
+not given it is detected in this order:
+
+1. the `UNITRACE_BUILD_DIR` environment variable;
+2. the current directory, or its nearest parent inside tools/unitrace, that is a
+   unitrace build (holds `CMakeCache.txt` and `unitrace` or `bin/unitrace`);
+   directories above tools/unitrace are not searched;
+3. the only unitrace build directly under `tools/unitrace`; when there are several,
+   the harness lists them and stops, asking for **--unitrace-build-dir**;
+4. `tools/unitrace/build`.
 
 ```sh
-python test_unitrace.py --unitrace-exe <build>/bin/unitrace --unitrace-build-dir <build>
+cd <any build dir>              # e.g. build-release
+python <path to>/test/test_unitrace.py
 ```
 
-For a standalone tools/unitrace build no flags are needed; run it from the
-test folder
+For a build outside tools/unitrace, or to choose among several builds, point the
+harness at it explicitly (a build that places binaries under `<build>/bin` is
+recognised too):
 
 ```sh
-cd test
-python test_unitrace.py
+python test_unitrace.py --unitrace-build-dir <build>
 ```
 
 By default, command **python test_unitrace.py** builds and runs all the tests of the **cpp-test** group, the fuzz tests included. The fuzz tests are the `[fuzz_*]` blocks of **test/tests.txt**: test_unitrace.py builds the fuzz targets in **test/fuzz/** (see [test/fuzz/README.md](/tools/unitrace/test/fuzz/README.md)) with clang into `<unitrace build>/test/fuzz_build`, and each test replays one target's seed corpus and regression inputs. They need no GPU. The C++ targets build with clang from PATH or, when oneAPI is loaded (setvars.sh), the clang oneAPI ships; they are reported as Skipped off Linux or without a clang that links libFuzzer, the Python ones without atheris. **--test-name 'fuzz_*'** runs only the fuzz tests (and builds only the fuzz targets).
 If the tests are already built and rebuilding the tests is not needed, you can use **--run** to skip building the tests:
 
 ```sh
-cd test
 python test_unitrace.py --run
 ```
 
@@ -687,6 +694,8 @@ Source,Offset,Instruction,Dependency,Active[Events],ControlStall[Events],SbidSta
 | Instruction | The instruction the sample landed on, or `unknown` where the kernel could not be disassembled |
 | Dependency | The instructions the stalled instruction depends on, each as `<offset>[ (<source>)][: <instruction>]` and joined by ` \| `, or `NA` where none is known |
 | the rest | One column per stall type, counting the sampled events of that type at this instruction. `Active[Events]` counts executing rather than stalling |
+
+The full disassembly of each sampled kernel is written alongside the report, one `<device id>.<pid>.<kernel id>.asm` file per kernel (the `Pid` and `KernelId` of its section). With **--result-dir** the files go in the result directory's `asm` subdirectory. Otherwise they go in an `asm.<pid>` directory (`asm.<pid>.<rank>` for an MPI rank) in the directory of the **-o** file; when **-o** names no directory, that directory is **--output-dir-path**, or the current directory if that is not given either.
 
 For kernels that take a short time, you may find that the default sampling rate is not high enough and the sampling rate or the sampling interval needs to be adjusted using **--sampling-interval [-i]** option.
 

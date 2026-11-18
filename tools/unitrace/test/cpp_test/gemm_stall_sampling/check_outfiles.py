@@ -11,7 +11,8 @@ Dependency columns are internally consistent. More checks (per-scenario kernel
 coverage) are meant to be added as functions in CHECKS below, without restructuring
 anything else.
 
-Only the metrics file is checked; see CHECKS for why the .asm files are not.
+Only the metrics file is read; of the .asm files only the location of their directory
+is checked - see CHECKS for why.
 
 The report is CSV, one block per kernel (see ComputeStallMetrics): a
 "Kernel,Pid,KernelId" line, that kernel's identity, its column header, then its
@@ -590,13 +591,40 @@ def check_multi_file_kernel(path):
     return True, f"{MULTI_FILE_KERNEL} names {', '.join(files)}"
 
 
+def check_asm_dir(path):
+    """The kernels' disassembly directory must be next to the report.
+
+    In legacy (-o) mode unitrace writes the .asm files into asm.<pid>[.<rank>] in
+    the -o file's directory (see LoggerFactory::GetDisasmDirPath), with the same
+    pid and rank as the metrics file name <stem>.metrics.<pid>[.<rank>][.<ext>].
+    The name after ".metrics." cannot be split into rank and extension
+    unambiguously, so every prefix of it is accepted. Only the directory is checked,
+    not the files in it (see CHECKS).
+
+    Returns (passed, message).
+    """
+    if not kernel_blocks(path):
+        return True, "no kernel blocks, so no disassembly expected"
+    name = os.path.basename(path)
+    marker = ".metrics."
+    if marker not in name:
+        return True, f"{name} is not a legacy metrics file name; nothing to check"
+    parts = name.split(marker, 1)[1].split(".")
+    names = ["asm." + ".".join(parts[:n]) for n in range(1, len(parts) + 1)]
+    parent = os.path.dirname(os.path.abspath(path))
+    for candidate in names:
+        if os.path.isdir(os.path.join(parent, candidate)):
+            return True, f"{candidate} is next to the report"
+    return False, f"none of {', '.join(names)} found in {parent}"
+
+
 # Checks run against every metrics file found. Each entry is (name, function),
 # where the function takes a path and returns (passed, message). Add new checks
 # here.
 #
-# Only the metrics file is checked. The per-kernel .asm files the run also writes are
-# deliberately left alone: their layout is not settled yet, and a test pinning it would
-# have to be rewritten with every change to it.
+# Only the metrics file is read. Of the per-kernel .asm files the run also writes,
+# only the location of their directory is checked (asm-dir): their layout is not
+# settled yet, and a test pinning it would have to be rewritten with every change.
 #
 # header and has-data-rows come first: they are the two that cannot pass when the
 # report is unreadable, so they diagnose it before the rest report "nothing to check".
@@ -608,6 +636,7 @@ CHECKS = [
     ("multi-file-kernel", check_multi_file_kernel),
     ("offsets-aligned", check_offsets_aligned),
     ("depends-on-wellformed", check_depends_on_wellformed),
+    ("asm-dir", check_asm_dir),
 ]
 
 

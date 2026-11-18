@@ -45,7 +45,8 @@ def fail(msg):
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # Cache traceconv in the unitrace build tree (next to the protoc/proto the build
 # already produces), so it persists across runs and is co-located with the build.
-_BUILD_DIR = os.path.normpath(os.path.join(_HERE, "..", "..", "build"))
+_BUILD_DIR = (os.environ.get("UNITRACE_BUILD_DIR")
+              or os.path.normpath(os.path.join(_HERE, "..", "..", "build")))
 _VERSIONS_CMAKE = os.path.normpath(os.path.join(_HERE, "..", "..", "cmake", "ThirdPartyVersions.cmake"))
 
 
