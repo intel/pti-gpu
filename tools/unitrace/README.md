@@ -2,7 +2,7 @@
 
 ## Introduction
 
-This is a performance tool for Intel(R) oneAPI applications. It traces and profiles host/device activities, interactions, and hardware utilization for
+unitrace (command `unitrace`) is a performance tool for Intel(R) oneAPI applications. It traces and profiles host/device activities, interactions, and hardware utilization for
 Intel(R) GPU applications.
 
 Security properties, secure defaults and the settings that widen the tool's
