@@ -2846,7 +2846,7 @@ class ZeCollector {
         kids->push_back(command->instance_id_);
     }
 
-    ze_kernel_timestamp_result_t timestamp;
+    ze_kernel_timestamp_result_t timestamp{};
     if (!on_event) {
       if (command->device_global_timestamps_) {
         timestamp.global.kernelStart = command->device_global_timestamps_[0];
