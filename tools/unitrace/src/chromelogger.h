@@ -987,9 +987,7 @@ class TraceBuffer {
         for (int i = 0; i < num_device_timestamps_cahced_; i++) {
           ts.insert({0, i});
         }
-        recent_device_timestamps_.insert({{device, engine_ordinal, engine_index}, std::move(rdt)});
-
-        it = recent_device_timestamps_.find({device, engine_ordinal, engine_index});
+        it = recent_device_timestamps_.insert({{device, engine_ordinal, engine_index}, std::move(rdt)}).first;
       }
 
       return it->second;
@@ -1496,9 +1494,7 @@ class ClTraceBuffer {
         for (int i = 0; i < num_device_timestamps_cahced_; i++) {
           ts.insert({0, i});
         }
-        recent_device_timestamps_.insert({{device, queue}, std::move(rdt)});
-
-        it = recent_device_timestamps_.find({device, queue});
+        it = recent_device_timestamps_.insert({{device, queue}, std::move(rdt)}).first;
       }
 
       return it->second;
