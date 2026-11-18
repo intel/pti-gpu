@@ -3812,12 +3812,13 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      // Read graph capture state before releasing the lock
+      // Read the command-list state before releasing the lock
       bool graph_capturing = it->second->graph_capturing_;
+      bool in_order = it->second->in_order_;
 
       command_lists_mutex_.unlock_shared();
 
-      if (ze_instance_data.in_order_counter_event_ && it->second->in_order_) {
+      if (ze_instance_data.in_order_counter_event_ && in_order) {
         ze_result_t status = ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, ze_instance_data.in_order_counter_event_);
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
@@ -3947,8 +3948,9 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read graph capture state before releasing the lock
+      // Read the command-list state before releasing the lock
       bool graph_capturing = it->second->graph_capturing_;
+      bool in_order = it->second->in_order_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -3966,7 +3968,7 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      if (ze_instance_data.in_order_counter_event_ && it->second->in_order_) {
+      if (ze_instance_data.in_order_counter_event_ && in_order) {
         ze_result_t status = ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, ze_instance_data.in_order_counter_event_);
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
@@ -4081,8 +4083,9 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read graph capture state before releasing the lock
+      // Read the command-list state before releasing the lock
       bool graph_capturing = it->second->graph_capturing_;
+      bool in_order = it->second->in_order_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4100,7 +4103,7 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      if (ze_instance_data.in_order_counter_event_ && it->second->in_order_) {
+      if (ze_instance_data.in_order_counter_event_ && in_order) {
         ze_result_t status = ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, ze_instance_data.in_order_counter_event_);
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
@@ -4215,8 +4218,9 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read graph capture state before releasing the lock
+      // Read the command-list state before releasing the lock
       bool graph_capturing = it->second->graph_capturing_;
+      bool in_order = it->second->in_order_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4236,7 +4240,7 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      if (ze_instance_data.in_order_counter_event_ && it->second->in_order_) {
+      if (ze_instance_data.in_order_counter_event_ && in_order) {
         ze_result_t status = ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, ze_instance_data.in_order_counter_event_);
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
@@ -4337,8 +4341,9 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read graph capture state before releasing the lock
+      // Read the command-list state before releasing the lock
       bool graph_capturing = it->second->graph_capturing_;
+      bool in_order = it->second->in_order_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4358,7 +4363,7 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      if (ze_instance_data.in_order_counter_event_ && it->second->in_order_) {
+      if (ze_instance_data.in_order_counter_event_ && in_order) {
         ze_result_t status = ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, ze_instance_data.in_order_counter_event_);
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
