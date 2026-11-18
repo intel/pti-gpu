@@ -1,6 +1,7 @@
 import contextlib
 import http.client
 import io
+import ipaddress
 import socket
 import sys
 import tempfile
@@ -18,11 +19,50 @@ from tornado.ioloop import IOLoop
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "metrics"))
 import perfdashboard
+import analyzeperfmetrics
 from perfdashboard import (check_port_available, create_server, prewarm_session,
                            start_server_process, stop_owned_process)
 
 
 class BridgeTest(unittest.TestCase):
+    def test_dashboard_listener_is_loopback_only(self):
+        args = SimpleNamespace(input="metrics.csv", trace=None, eustall=True)
+        addresses = []
+        original_bind = socket.socket.bind
+
+        def record_bind(sock, address):
+            original_bind(sock, address)
+            addresses.append(sock.getsockname()[0])
+
+        loop = IOLoop()
+        server = None
+        try:
+            with patch.object(socket.socket, "bind", record_bind):
+                server = create_server(args, loop, port=0)
+            self.assertTrue(addresses, "server did not bind any sockets")
+            self.assertTrue(all(ipaddress.ip_address(a).is_loopback for a in addresses), addresses)
+        finally:
+            if server is not None:
+                server.stop()
+            loop.close(all_fds=True)
+
+    def test_metrics_listener_is_loopback_only(self):
+        addresses = []
+
+        class ProbeServer(analyzeperfmetrics.HTTPServer):
+            def __init__(self, address, handler):
+                # Preserve the production bind address, but let the OS choose a free port.
+                super().__init__((address[0], 0), handler)
+
+            def serve_forever(self):
+                addresses.append(self.socket.getsockname()[0])
+                self.server_close()
+
+        with patch.object(analyzeperfmetrics, "HTTPServer", ProbeServer):
+            analyzeperfmetrics.PerfMetricsHTTPServer(SimpleNamespace(https=False), None)
+        self.assertTrue(addresses, "server did not bind any sockets")
+        self.assertTrue(all(ipaddress.ip_address(a).is_loopback for a in addresses), addresses)
+
     def test_duplicate_reference_warning_filter(self):
         args = SimpleNamespace(input="metrics.csv", trace=None, eustall=True)
         with warnings.catch_warnings(record=True) as caught:

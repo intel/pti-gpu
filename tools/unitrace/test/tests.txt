@@ -196,6 +196,11 @@ command           = cpp_test/metric_config/check_config_node.py {bin}
 requires          = none
 defaults-scenario = False
 
+[sanitize_path]
+command           = cpp_test/sanitize_path/check_sanitize_path.py {bin}
+requires          = none
+defaults-scenario = False
+
 [shared_memory]
 platform          = Linux
 command           = cpp_test/shared_memory/check_shared_memory.py {bin}

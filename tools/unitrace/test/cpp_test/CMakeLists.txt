@@ -63,6 +63,8 @@ add_subdirectory(grf)
 # (__itt_detach / PTI_ENABLE_COLLECTION).
 add_subdirectory(internal_conditional_trace)
 add_subdirectory(metric_config)
+add_subdirectory(sanitize_path)
+add_subdirectory(security)
 if(NOT WIN32)
   add_subdirectory(shared_memory)
 endif()

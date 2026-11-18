@@ -65,6 +65,12 @@ LoggerFactory::LoggerFactory(uint32_t app_id)
 void LoggerFactory::CreateDirectory(const std::string& dir) const {
     if (dir.empty()) return;
 
+#ifdef __linux__
+    if (!UniLogger::CreatePrivateDirectory(dir)) {
+        std::cerr << "[ERROR] Failed to create directory '" << dir << "': "
+                  << std::strerror(errno) << std::endl;
+    }
+#else
     try {
         CXX_STD_FILESYSTEM_NAMESPACE::path target(dir);
         if (CXX_STD_FILESYSTEM_NAMESPACE::exists(target)) {
@@ -91,6 +97,7 @@ void LoggerFactory::CreateDirectory(const std::string& dir) const {
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] Failed to create directory '" << dir << "': " << e.what() << std::endl;
     }
+#endif
 }
 
 // LoggerFactory directory removal helper: remove the directory only if it exists and is empty
@@ -212,10 +219,12 @@ std::shared_ptr<UniLogger> LoggerFactory::GetLoggerImpl(LoggerType type, int32_t
     }
     std::string filename = GenerateLogFileName(type, device_id);
     auto logger = std::make_shared<UniLogger>(filename, lazy_flush, lock_free, binary);
-    // Every file the factory creates goes through here: make it owner-only.
+#ifndef __linux__
+    // Linux applies permissions to the opened descriptor in UniLogger.
     if (logger->IsLogToFile()) {
         RestrictPathPermissions(filename, /* is_directory = */ false);
     }
+#endif
     loggers_[key] = logger;
     return logger;
 }
