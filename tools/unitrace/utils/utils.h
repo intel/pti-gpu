@@ -204,7 +204,8 @@ inline uint32_t GetTid() {
   return (uint32_t)GetCurrentThreadId();
 #else
 #ifdef SYS_gettid
-  return (uint32_t)syscall(SYS_gettid);
+  long tid = syscall(SYS_gettid);
+  return tid < 0 ? 0u : static_cast<uint32_t>(tid);
 #else
   #error "SYS_gettid is unavailable on this system"
 #endif

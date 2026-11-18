@@ -224,7 +224,16 @@ inline double GetZeDeviceTimerNsPerCycle(cl_device_id device_id) {
       UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
 
       last_seen_device_id = device_id;
-      last_seen_ze_device_timer_ns_per_cycle = static_cast<double>(NSEC_IN_SEC) / static_cast<double>(props.timerResolution);
+      if (props.timerResolution != 0) {
+        last_seen_ze_device_timer_ns_per_cycle =
+            static_cast<double>(NSEC_IN_SEC) / static_cast<double>(props.timerResolution);
+      }
+      else {
+        // Reported once per device thanks to the last_seen_device_id cache.
+        std::cerr << "[WARNING] Device reports a timer resolution of 0; "
+                  << "OpenCL device timestamps are scaled at 1 ns per cycle" << std::endl;
+        last_seen_ze_device_timer_ns_per_cycle = 1.0;
+      }
 
       return last_seen_ze_device_timer_ns_per_cycle;
     }

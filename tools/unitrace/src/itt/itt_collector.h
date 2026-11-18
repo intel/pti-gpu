@@ -323,7 +323,7 @@ ITT_EXTERN_C void ITTAPI __itt_task_begin(const __itt_domain *domain, __itt_id /
     return;
   }
 
-  ThreadTaskDescriptor desc;
+  ThreadTaskDescriptor desc{};
 
   desc.metadata_args.count = 0;
   desc.metadata_args.key = nullptr;

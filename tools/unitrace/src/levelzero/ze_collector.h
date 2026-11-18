@@ -1987,7 +1987,7 @@ class ZeCollector {
     }
 
     for (uint32_t i = 0; i <= uint32_t(ZeDeviceCommandHandle::LastCommand); i++) {
-      ZeKernelCommandProperties desc;
+      ZeKernelCommandProperties desc{};
 
       desc.name_ = device_command_names[i];
       desc.id_ = UniKernelId::GetKernelId();
@@ -2895,7 +2895,7 @@ class ZeCollector {
       }
     }
 
-    ZeKernelProfileRecord r;
+    ZeKernelProfileRecord r{};
 
     if (options_.metric_query || options_.metric_stream) {
       r.device_ = command->device_;

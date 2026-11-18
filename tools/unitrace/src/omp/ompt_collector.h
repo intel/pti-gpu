@@ -239,7 +239,7 @@ static void on_ompt_callback_parallel_begin(
     // return address of the routine that implements the region
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
-  ompt_record_ompt_t omptrec;
+  ompt_record_ompt_t omptrec{};
   omptrec.type = ompt_callback_parallel_begin;
   omptrec.time = UniTimer::GetHostTimestamp();
   auto &parbegin = omptrec.record.parallel_begin;
@@ -280,7 +280,7 @@ static void on_ompt_callback_sync_region(
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
   if (endpoint == ompt_scope_begin) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_sync_region;
     omptrec.time = UniTimer::GetHostTimestamp();
     auto &syncbegin = omptrec.record.sync_region;
@@ -321,7 +321,7 @@ static void on_ompt_callback_work(
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
   if (endpoint == ompt_scope_begin) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_work;
     omptrec.time = UniTimer::GetHostTimestamp();
     auto &workbegin = omptrec.record.work;
@@ -354,7 +354,7 @@ static void on_ompt_callback_mutex_acquire(
     ompt_wait_id_t wait_id,
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
-  ompt_record_ompt_t omptrec;
+  ompt_record_ompt_t omptrec{};
   omptrec.type = ompt_callback_mutex_acquire;
   omptrec.time = UniTimer::GetHostTimestamp();
   omptrec.record.mutex_acquire.kind = kind;
@@ -423,7 +423,7 @@ static void on_ompt_callback_nest_lock(
   UNI_OMPT_CHECK_COLLECTOR();
   // Region for nest-lock-owned event
   if (endpoint == ompt_scope_begin) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_nest_lock;
     omptrec.time = UniTimer::GetHostTimestamp();
     omptrec.record.nest_lock.endpoint = endpoint;
@@ -454,7 +454,7 @@ static void on_ompt_callback_implicit_task(
     int flags) {
   UNI_OMPT_CHECK_COLLECTOR();
   if (endpoint == ompt_scope_begin) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_implicit_task;
     omptrec.time = UniTimer::GetHostTimestamp();
     omptrec.record.implicit_task.endpoint = endpoint;
@@ -484,7 +484,7 @@ static void on_ompt_callback_masked(
     const void *codeptr_ra) {
   UNI_OMPT_CHECK_COLLECTOR();
   if (endpoint == ompt_scope_begin) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_masked;
     omptrec.time = UniTimer::GetHostTimestamp();
     omptrec.record.masked.endpoint = endpoint;
@@ -535,7 +535,7 @@ static void on_ompt_callback_task_schedule(
   // For now, only trace task start/finish
   UNI_OMPT_CHECK_COLLECTOR();
   if (prior_task_status == ompt_task_switch) {
-    ompt_record_ompt_t omptrec;
+    ompt_record_ompt_t omptrec{};
     omptrec.type = ompt_callback_task_schedule;
     omptrec.time = UniTimer::GetHostTimestamp();
     omptrec.record.task_schedule.prior_task_status = prior_task_status;
