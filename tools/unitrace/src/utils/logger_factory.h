@@ -163,6 +163,8 @@ public:
 
     LoggerFactory(const LoggerFactory&) = delete;
     LoggerFactory& operator=(const LoggerFactory&) = delete;
+    LoggerFactory(LoggerFactory&&) = delete;
+    LoggerFactory& operator=(LoggerFactory&&) = delete;
     virtual ~LoggerFactory() = default;
 
     virtual std::shared_ptr<UniLogger> GetDeviceLogger(LoggerType type, int32_t device_id, bool lazy_flush = false, bool lock_free = false, bool binary = false) const  = 0;

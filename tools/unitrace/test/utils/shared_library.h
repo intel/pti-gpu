@@ -35,6 +35,11 @@ class SharedLibrary {
     return nullptr;
   }
 
+  SharedLibrary(const SharedLibrary&) = delete;
+  SharedLibrary& operator=(const SharedLibrary&) = delete;
+  SharedLibrary(SharedLibrary&&) = delete;
+  SharedLibrary& operator=(SharedLibrary&&) = delete;
+
   ~SharedLibrary() {
 #if defined(_WIN32)
     BOOL completed = FreeLibrary(handle_);

@@ -1520,8 +1520,9 @@ class ZeCollector {
   }
 
   ZeCollector(const ZeCollector& that) = delete;
-
   ZeCollector& operator=(const ZeCollector& that) = delete;
+  ZeCollector(ZeCollector&&) = delete;
+  ZeCollector& operator=(ZeCollector&&) = delete;
 
   void FlushData() {
     // May run outside any tracing callback; a traced zeEventQueryStatus would

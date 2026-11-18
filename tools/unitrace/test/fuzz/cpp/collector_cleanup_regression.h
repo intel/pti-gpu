@@ -32,6 +32,10 @@ struct Override {
   T& slot;
   T original;
   Override(T& slot, T replacement) : slot(slot), original(slot) { slot = replacement; }
+  Override(const Override&) = delete;
+  Override& operator=(const Override&) = delete;
+  Override(Override&&) = delete;
+  Override& operator=(Override&&) = delete;
   ~Override() { slot = original; }
 };
 

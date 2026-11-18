@@ -149,6 +149,7 @@ class IgaDisassembler {
   IgaDisassembler& operator=(const IgaDisassembler&) = delete;
   IgaDisassembler(IgaDisassembler&&) = delete;
   IgaDisassembler& operator=(IgaDisassembler&&) = delete;
+  ~IgaDisassembler() = default;
 
   // IGA's name for a status, or its number if iga64 cannot name it.
   std::string Describe(iga_status_t status) const {
