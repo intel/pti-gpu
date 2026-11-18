@@ -732,8 +732,11 @@ def PlotStallChart(args, kernel, df2, stalls, p):
 
     return p
 
-def AnalyzeStallMetrics(args, device_data_df, kernel, http = False):
-    if ((http == True) and (kernel is None)):
+def AnalyzeStallMetrics(args, device_data_df, kernel, http = False, pid = None, kernel_id = None):
+    """Analyze the stalls of one kernel: by pid and kernel_id when both are given, as a
+    metrics link names it, else by name (kernel); of every kernel when none is given."""
+    by_id = (pid is not None) and (kernel_id is not None)
+    if ((http == True) and (kernel is None) and not by_id):
         return None, None
 
     buf = None
@@ -752,7 +755,11 @@ def AnalyzeStallMetrics(args, device_data_df, kernel, http = False):
         return msg, None
 
     ranges = KernelRanges(df)
-    if (kernel is not None):
+    selection = None    # the kernel asked for, as messages name it
+    if (by_id):
+        selection = "kernel id " + str(kernel_id) + " of pid " + str(pid)
+        ranges = [r for r in ranges if ((r[1] == pid) and (r[2] == kernel_id))]
+    elif (kernel is not None):
         kernels = [r for r in ranges if (r[0] == kernel)]
         if (len(kernels) == 0):
             # the name may still carry the kernel shape the trace shows
@@ -760,14 +767,15 @@ def AnalyzeStallMetrics(args, device_data_df, kernel, http = False):
             if (pos != -1):
                 kernel = kernel[0:pos]
                 kernels = [r for r in ranges if (r[0] == kernel)]
-        if (len(kernels) == 0):
-            msg = "No metric data for kernel " + kernel
-            if (http == False):
-                print(msg)
-            if (stall_analysis_report_out is not None):
-                stall_analysis_report_out.close()
-            return msg, None
+        selection = "kernel " + kernel
         ranges = kernels
+    if ((selection is not None) and (len(ranges) == 0)):
+        msg = "No metric data for " + selection
+        if (http == False):
+            print(msg)
+        if (stall_analysis_report_out is not None):
+            stall_analysis_report_out.close()
+        return msg, None
 
     p = None
     tmpdir = None
@@ -816,8 +824,8 @@ def AnalyzeStallMetrics(args, device_data_df, kernel, http = False):
 
     if (analyzed == 0):
         msg = "No stall events in the input data"
-        if (kernel is not None):
-            msg = "No stall events for kernel " + kernel + " in the input data"
+        if (selection is not None):
+            msg = "No stall events for " + selection + " in the input data"
         return msg, None
 
     return None, buf
@@ -1150,7 +1158,7 @@ def AnalyzePerfMetrics(args, device_data_df):
     else:
         print("No performance metric data for kernel or kernel instance")
 
-def HttpAnalyzePerfMetrics(args, device_data_df, kname, instance):
+def HttpAnalyzePerfMetrics(args, device_data_df, instance):
     if (args.metrics is None):
         return None, None
 
@@ -1252,60 +1260,66 @@ def GenerateSelfSignedCertificate(cert, key):
     except subprocess.CalledProcessError as e:
         print(f"Error occurred while generating self-signed certificate: {e}", file = sys.stderr)
 
-def IsDecimal(text):
-    """Tell whether text is a non-empty run of ASCII digits.
+def IsId(text):
+    """Tell whether text is an id of a metrics link: a non-empty run of ASCII digits that int() converts.
 
-    text: a str, e.g. a path component of a metrics server request.
-    Returns a bool. str.isdigit() alone also accepts characters such as superscripts
-    that int() rejects; isascii() excludes them, and "" is rejected because
-    "".isdigit() is False. Used by ParseMetricsRequest.
+    text: a str, a path component of a metrics server request.
+    str.isdigit() alone also accepts characters such as superscripts that int() rejects;
+    isascii() excludes them, and "" is rejected because "".isdigit() is False. int()
+    refuses a digit string past Python's length limit. Used by ParseMetricsRequest.
     """
-    return text.isascii() and text.isdigit()
+    if (not (text.isascii() and text.isdigit())):
+        return False
+    try:
+        int(text)
+    except ValueError:
+        return False
+    return True
 
-def ParseMetricsRequest(path, result_dir, is_eustall):
+@dataclass(frozen = True)
+class MetricsRequest:
+    """The kernel instance a metrics link names, as strings; see ParseMetricsRequest.
+
+    legacy links name the kernel by name: kernel is set,
+    host, pid and kernel_id are None, and device may be None too.
+    """
+    instance: str
+    device: Optional[str] = None
+    host: Optional[str] = None
+    pid: Optional[str] = None
+    kernel_id: Optional[str] = None
+    kernel: Optional[str] = None
+
+def ParseMetricsRequest(path):
     """Parse a request path to the metrics server.
 
-    path: the URL path, /name/instance, or /name/instance/device with --result-dir;
-    percent-escapes are decoded first. result_dir: True with --result-dir.
-    is_eustall: True for stall sampling data; a trailing "[...]" kernel shape is
-    stripped from the name.
-    Returns (status, kname, instance, device_id). status is "ignore" for
-    /favicon.ico, "invalid" for a path without "/", too few components, or an
-    instance or device id that is not ASCII decimal digits (see IsDecimal), or a
-    device id int() cannot convert (longer than sys.get_int_max_str_digits()), else
-    "ok". kname has its surrounding double quotes stripped; instance and device_id
-    stay strings (device_id is None without --result-dir). Called by do_GET.
+    path: the URL path of a kernel's metrics link, percent-escapes decoded first. Two
+    shapes, both written by unitrace (MetricsLink in src/chromelogger.h):
+        /<host>/<device>/<pid>/<kernel id>/<global instance id>    new link format
+        /<kernel name>/<instance>[/<device>]                       old link format
+    The ids must be ASCII decimal digits that int() converts (see IsId); the host and
+    the kernel name are taken as is, the name without its surrounding double quotes.
+    Returns (status, request): status is "ignore" for /favicon.ico, "invalid" for a path
+    of neither shape, else "ok" with a MetricsRequest (None otherwise). Called by do_GET.
     """
-    request = unquote(path).split("/")  # format is /name/instance
-    if (len(request) < 2):
-        return "invalid", None, None, None
-    if (request[1] == "favicon.ico"): # ignore
-        return "ignore", None, None, None
+    parts = unquote(path).split("/")
+    if (len(parts) < 2):
+        return "invalid", None
+    if (parts[1] == "favicon.ico"): # ignore
+        return "ignore", None
+    if (parts[1] == ""):
+        return "invalid", None
 
-    expected_request_params = 4 if result_dir else 3
-    if (len(request) < expected_request_params):
-        return "invalid", None, None, None
+    if ((len(parts) == 6) and all(IsId(v) for v in parts[2:6])):
+        return "ok", MetricsRequest(host = parts[1], device = parts[2], pid = parts[3],
+                                    kernel_id = parts[4], instance = parts[5])
 
-    kname = request[1].strip('"')   # strip leading and trailing double quotes
-    instance = request[2]
-    if (not IsDecimal(instance)):
-        return "invalid", None, None, None
+    # an old link format: the kernel by name, the device optional
+    if ((len(parts) in (3, 4)) and all(IsId(v) for v in parts[2:])):
+        return "ok", MetricsRequest(kernel = parts[1].strip('"'), instance = parts[2],
+                                    device = parts[3] if (len(parts) == 4) else None)
 
-    device_id = None
-    if result_dir:
-        device_id = request[3]
-        if (not IsDecimal(device_id)):
-            return "invalid", None, None, None
-        try:
-            int(device_id)  # do_GET converts it; Python limits integer strings' length
-        except ValueError:
-            return "invalid", None, None, None
-
-    if (is_eustall):   # strip kernel shape for stall sampling
-        pos = kname.rfind('[')
-        if (pos != -1):
-            kname = kname[0:pos]
-    return "ok", kname, instance, device_id
+    return "invalid", None
 
 def PerfMetricsHTTPServer(args, metrics_info):
     try:
@@ -1318,7 +1332,7 @@ def PerfMetricsHTTPServer(args, metrics_info):
             def do_GET(self):
                 if (self.client_address[0] != "127.0.0.1"):
                     return
-                status, kname, instance, device_id = ParseMetricsRequest(self.path, args.result_dir, metrics_info.is_eustall)
+                status, request = ParseMetricsRequest(self.path)
                 if (status == "ignore"):
                     return
 
@@ -1329,14 +1343,15 @@ def PerfMetricsHTTPServer(args, metrics_info):
 
                 msg = None
                 buf = None
-                target_devices = []
 
-                # for result_directory mode. device id is taken from request
-                # and we can search the kernel instance in this device only (not for eustall case)
-                if device_id is not None and not metrics_info.is_eustall:
-                    device_info = metrics_info.get_device(int(device_id))
-                    if device_info:
-                        target_devices.append(device_info)
+                # The link names the device; one from before the ids may not. Search every
+                # device when it names none, or one the data does not have (a single file
+                # without a device banner, or an unknown device).
+                device_info = None
+                if (request.device is not None):
+                    device_info = metrics_info.get_device(int(request.device))
+                if device_info:
+                    target_devices = [device_info]
                 else:
                     target_devices = list(metrics_info.devices.values())
 
@@ -1346,9 +1361,14 @@ def PerfMetricsHTTPServer(args, metrics_info):
                         msg = f"No metric data for device {device_info.device_id}"
                         continue
                     if metrics_info.is_eustall:
-                        msg, buf = AnalyzeStallMetrics(args, device_data_df, kname, http = True)
+                        if (request.kernel is not None):
+                            # a link from before the ids: the kernel by name, as it was
+                            msg, buf = AnalyzeStallMetrics(args, device_data_df, request.kernel, http = True)
+                        else:
+                            msg, buf = AnalyzeStallMetrics(args, device_data_df, None, http = True,
+                                                           pid = int(request.pid), kernel_id = int(request.kernel_id))
                     else:
-                        msg, buf = HttpAnalyzePerfMetrics(args, device_data_df, kname, instance)
+                        msg, buf = HttpAnalyzePerfMetrics(args, device_data_df, request.instance)
 
                     if (buf is not None):
                         buf.seek(0)

@@ -344,7 +344,14 @@ def build_eu_stall_chart(df):
     return fig1
 
 
-def select_eustall_kernel(frame, gid=None, kernel_name=None, trace_path=None):
+def select_eustall_kernel(frame, gid=None, kernel_name=None, trace_path=None, pid=None, kernel_id=None):
+    """The stall rows of one kernel: by pid and kernel id, as its metrics link names it, else
+    by name, looked up in the trace by gid when no name is given. The whole frame with none."""
+    if pid is not None and kernel_id is not None and {"Pid", "KernelId"} <= set(frame.columns):
+        selected = frame.loc[(frame["Pid"] == int(pid)) & (frame["KernelId"] == int(kernel_id))].copy()
+        if selected.empty:
+            raise ValueError(f"No EU stall samples found for kernel id {kernel_id} of pid {pid}")
+        return selected
     if gid is None and kernel_name is None:
         return frame
     if trace_path and gid is not None:
@@ -379,7 +386,8 @@ def init_eustall_from_csv_path(csv_path):
     try:
         df_input1 = read_metrics(csv_path)
         df_input1 = select_eustall_kernel(
-            df_input1, session_argument("gid"), session_argument("kernel"), startup_args.trace_path
+            df_input1, session_argument("gid"), session_argument("kernel"), startup_args.trace_path,
+            pid=session_argument("pid"), kernel_id=session_argument("kernel_id"),
         )
     except Exception as exc:
         print(f'Error loading EU stall CSV from {csv_path}: {exc}')
@@ -1085,8 +1093,9 @@ layout = column(
 #   bokeh serve perfdashboard.py --args --csv PATH [--trace PATH] [--eustall]
 #
 # startup_args carries the file paths.  Each browser session also receives the
-# kernel GlobalInstanceId via the URL query parameter ?gid=N, which
-# KernelLinkHandler below appends when the user clicks a kernel in Perfetto.
+# kernel it opens on via URL query parameters, ?gid=N for OA metrics and
+# ?pid=N&kernel_id=N for stall sampling, which KernelLinkHandler below appends
+# when the user clicks a kernel in Perfetto.
 
 # ── EU Stall Sampling mode ────────────────────────────────────────────────────
 #
@@ -1187,7 +1196,23 @@ def stop_owned_process(proc):
 
 
 class KernelLinkHandler(RequestHandler):
-    def get(self, kernel_name, instance):
+    # Redirects a kernel's metrics link, /<host>/<device>/<pid>/<kernel id>/<global instance id>
+    # (MetricsLink in src/chromelogger.h), to the dashboard. Host and device are not
+    # forwarded: the dashboard serves one process's metrics file.
+    def get(self, host, device, pid, kernel_id, instance):
+        for value in (device, pid, kernel_id, instance):
+            if not value.isascii() or not value.isdigit():
+                self.set_status(400)
+                self.finish("Missing or invalid id in the metrics link")
+                return
+        query = urlencode({"gid": instance, "pid": pid, "kernel_id": kernel_id})
+        self.redirect(ROUTE + "?" + query)
+
+
+class LegacyKernelLinkHandler(RequestHandler):
+    # A link written before the ids (UNITRACEI-203), /<kernel name>/<instance>[/<device>]:
+    # the dashboard then finds the kernel by name, as it did.
+    def get(self, kernel_name, instance, device=None):
         if not instance.isascii() or not instance.isdigit():
             self.set_status(400)
             self.finish("Missing or invalid kernel instance id")
@@ -1218,7 +1243,8 @@ def create_server(args, io_loop=None, port=DEFAULT_PORT):
         session_token_expiration=3600,
         allow_websocket_origin=[f"localhost:{port}", f"127.0.0.1:{port}"],
         extra_patterns=[
-            (rf"/(?!{APP}(?:/|$)|static/)(.+)/([^/]+)", KernelLinkHandler),
+            (rf"/(?!{APP}(?:/|$)|static/)([^/]+)/([^/]+)/([^/]+)/([^/]+)/([^/]+)", KernelLinkHandler),
+            (rf"/(?!{APP}(?:/|$)|static/)([^/]+)/([^/]+)(?:/([^/]+))?", LegacyKernelLinkHandler),
         ],
     )
 

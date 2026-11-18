@@ -1057,6 +1057,7 @@ thread_local ZeDeviceSubmissions local_device_submissions_;
 
 struct ZeKernelCommandProperties {
   uint64_t id_;    // unique identifier
+  uint64_t kernel_id_ = KERNEL_ID_INVALID;  // id_ at first creation, the stall data uses it
   uint64_t base_addr_;  // kernel base address
   ze_device_handle_t device_;
   int32_t device_id_;
@@ -1079,6 +1080,9 @@ static std::shared_mutex kernel_command_properties_mutex_;
 static std::map<uint64_t, ZeKernelCommandProperties> *kernel_command_properties_ = nullptr;
 static std::map<ze_kernel_handle_t, ZeKernelCommandProperties> *active_kernel_properties_ = nullptr;
 static std::map<uint64_t, ZeKernelCommandProperties> *active_command_properties_ = nullptr;
+// The kernel id the stall data knows a kernel by: that of its first creation, keyed by module id
+// and base address as the stall reader keys kernels (ZeMetricProfiler::ReadModuleAndKernelProps).
+static std::map<std::pair<uint32_t, uint64_t>, uint64_t> *stall_kernel_ids_ = nullptr;
 
 struct ZeModule {
   ze_device_handle_t device_;
@@ -1226,6 +1230,17 @@ inline std::string GetZeKernelCommandName(uint64_t id, const ze_group_count_t& g
 inline std::string GetZeKernelCommandName(uint64_t id, ze_group_count_t& group_count, size_t size, bool detailed = true) {
   const ze_group_count_t& gcount = group_count;
   return GetZeKernelCommandName(id, gcount, size, detailed);
+}
+
+inline uint64_t GetZeKernelId(uint64_t id) {
+  uint64_t kId = KERNEL_ID_INVALID;
+  kernel_command_properties_mutex_.lock_shared();
+  auto it = kernel_command_properties_->find(id);
+  if (it != kernel_command_properties_->end()) {
+    kId = it->second.kernel_id_;
+  }
+  kernel_command_properties_mutex_.unlock_shared();
+  return kId;
 }
 
 inline std::string GetZeDeviceName(ze_device_handle_t device) {
@@ -2015,12 +2030,17 @@ class ZeCollector {
       kernel_command_properties_ = new std::map<uint64_t, ZeKernelCommandProperties>;
       UniMemory::ExitIfOutOfMemory((void *)(kernel_command_properties_));
     }
+    if (stall_kernel_ids_ == nullptr) {
+      stall_kernel_ids_ = new std::map<std::pair<uint32_t, uint64_t>, uint64_t>;
+      UniMemory::ExitIfOutOfMemory((void *)(stall_kernel_ids_));
+    }
 
     for (uint32_t i = 0; i <= uint32_t(ZeDeviceCommandHandle::LastCommand); i++) {
       ZeKernelCommandProperties desc{};
 
       desc.name_ = device_command_names[i];
       desc.id_ = UniKernelId::GetKernelId();
+      desc.kernel_id_ = desc.id_;
       if (i < uint32_t(ZeDeviceCommandHandle::Barrier)) {
         desc.type_ = KERNEL_COMMAND_TYPE_MEMORY;
       }
@@ -6037,6 +6057,7 @@ typedef struct _zex_kernel_register_file_size_exp_t {
       ze_result_t status;
 
       desc.id_ = UniKernelId::GetKernelId();
+      desc.kernel_id_ = desc.id_;
 
       if ((*(params->pdesc) != nullptr) && ((*(params->pdesc))->pKernelName != nullptr)) {
         desc.name_ = std::string((*(params->pdesc))->pKernelName);
@@ -6093,6 +6114,13 @@ typedef struct _zex_kernel_register_file_size_exp_t {
 
       desc.base_addr_ = base_addr;
 
+      // A kernel created again (a second handle from the same module) keeps the id of its first
+      // creation: the stall data has it under that id only, and the metrics link must match.
+      if (base_addr != 0) {
+        auto stall_id = stall_kernel_ids_->try_emplace({module, base_addr}, desc.kernel_id_);
+        desc.kernel_id_ = stall_id.first->second;
+      }
+
       // First, check include_kernels_ to see if the kernel should be included (if any match, skip=false).
       // Then, check exclude_kernels_ to see if the kernel should be excluded (if any match, skip=true).
       desc.skip_ = false;
@@ -6133,7 +6161,7 @@ typedef struct _zex_kernel_register_file_size_exp_t {
           // One line each: quoted mangled name (which has no quote or newline to escape),
           // base address, kernel command id and module id. The pid is in the file name.
           kprops_logger->Log("\"" + desc.name_ + "\"\n" + std::to_string(base_addr) + "\n" +
-                             std::to_string(desc.id_) + "\n" + std::to_string(module) + "\n");
+                             std::to_string(desc.kernel_id_) + "\n" + std::to_string(module) + "\n");
           kprops_logger->Flush();
         } else {
           std::cerr << "[ERROR] Failed to create kernel properties data file, samples of kernel "

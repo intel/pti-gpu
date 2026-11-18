@@ -135,10 +135,11 @@ class BridgeTest(unittest.TestCase):
             worker.start()
             idle = socket.create_connection(("localhost", server.port), timeout=2)
             try:
-                for path, expected in (("/%22kernel%22/9", 302),
-                                       ("/%22kernel%2Fwith%25slash%22/9", 302),
+                for path, expected in (("/host/0/7/3/9", 302),
+                                       ("/host.intel.com/1/7/3/9", 302),
                                        ("/perfdashboard?gid=9", 200),
-                                       ("/kernel/invalid", 400),
+                                       ("/host/0/7/3/invalid", 400),
+                                       ("/host/0/7/x/9", 400),
                                        ("/favicon.ico", 200)):
                     with self.subTest(path=path):
                         client = http.client.HTTPConnection("localhost", server.port, timeout=10)
@@ -147,11 +148,8 @@ class BridgeTest(unittest.TestCase):
                             response = client.getresponse()
                             self.assertEqual(response.status, expected)
                             if expected == 302:
-                                self.assertEqual(
-                                    response.getheader("Location"),
-                                    "/perfdashboard?gid=9&kernel="
-                                    + ("kernel%2Fwith%25slash" if "with" in path else "kernel"),
-                                )
+                                self.assertEqual(response.getheader("Location"),
+                                                 "/perfdashboard?gid=9&pid=7&kernel_id=3")
                             response.read()
                         finally:
                             client.close()

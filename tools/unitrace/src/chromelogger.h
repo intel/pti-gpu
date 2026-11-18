@@ -97,9 +97,20 @@ static uint32_t mpi_rank = INIT_MPI_RANK_VAL(rank);
 
 static std::string pmi_hostname = GetHostName();
 
+// A kernel instance's metrics link, read by scripts/metrics. Ids only, no kernel name:
+// a name is long and several kernels can share one (Triton autotune), while
+// pid + kernel id is unique. Same local host, so plain http.
+static std::string MetricsLink(uint32_t device_id, uint32_t pid, uint64_t kernel_id, uint64_t instance_id) {
+  static const std::string prefix = "http://localhost:8000/" + EncodeURI(pmi_hostname) + "/";
+  return prefix + std::to_string(device_id) + "/" + std::to_string(pid) + "/" + std::to_string(kernel_id) + "/" +
+         std::to_string(instance_id);
+}
+
 std::string GetZeKernelCommandName(uint64_t id, ze_group_count_t& group_count, size_t size, bool detailed);
+uint64_t GetZeKernelId(uint64_t id);
 ze_pci_ext_properties_t *GetZeDevicePciPropertiesAndId(ze_device_handle_t device, int32_t *parent_device_id, int32_t *device_id, int32_t *subdevice_id);
 std::string GetClKernelCommandName(uint64_t id);
+uint64_t GetClKernelCommandId(uint64_t id);
 std::string GetZeDeviceName(ze_device_handle_t device);
 std::string GetZeEngineName(ze_device_handle_t device, uint32_t ordinal);
 #if BUILD_WITH_OMP
@@ -839,8 +850,8 @@ inline void PerfettoEmitHostEvent(HostEventRecord& rec, uint32_t pid, uint32_t t
 inline void PerfettoEmitDeviceSlice(uint32_t seq_id, uint32_t pid, uint32_t tid, uint32_t device_id,
                                     const std::string& kname, uint64_t kid,
                                     bool implicit_scaling, uint32_t tile,
-                                    bool metrics_enabled, uint64_t start_time,
-                                    uint64_t end_time) {
+                                    bool metrics_enabled, uint32_t host_pid, uint64_t kernel_id,
+                                    uint64_t start_time, uint64_t end_time) {
   perfetto_emit::SliceOptions opts;
   opts.category = "gpu_op";
   if (implicit_scaling) {
@@ -853,8 +864,7 @@ inline void PerfettoEmitDeviceSlice(uint32_t seq_id, uint32_t pid, uint32_t tid,
   opts.annotations.push_back(perfetto_emit::Annotation::Str("id", std::to_string(kid)));
   if (metrics_enabled) {
     opts.annotations.push_back(perfetto_emit::Annotation::Str(
-        "metrics", "http://localhost:8000/" + EncodeURI(kname) + "/" + std::to_string(kid) +
-        (device_id != UINT32_MAX ? "/" + std::to_string(device_id) : "")));
+        "metrics", MetricsLink(device_id, host_pid, kernel_id, kid)));
   }
 
   uint64_t track_uuid = perfetto_emit::MakeUuid(pid, tid);
@@ -1072,8 +1082,7 @@ class TraceBuffer {
       str += ", \"dur\": " + std::to_string(UniTimer::GetTimeInUs(rec.end_time_ - rec.start_time_));
       str += ", \"args\": {\"id\": \"" + std::to_string(rec.kid_) + "\"";
       if (metrics_enabled_) {
-        // viewing the metrics on the same local host, no need to use https
-        str += ", \"metrics\": \"http://localhost:8000/" + EncodeURI(kname) + "/" + std::to_string(rec.kid_) + "/" + std::to_string(device_id) + "\"";
+        str += ", \"metrics\": \"" + MetricsLink(device_id, pid_, GetZeKernelId(rec.kernel_command_id_), rec.kid_) + "\"";
       }
       str += "}}";
 
@@ -1236,7 +1245,8 @@ class TraceBuffer {
         kname = kname.substr(1, kname.size() - 2);
       }
       PerfettoEmitDeviceSlice(seq_id_, pid, tid, deviceid, kname, rec.kid_, rec.implicit_scaling_,
-                              rec.tile_, metrics_enabled_, rec.start_time_, rec.end_time_);
+                              rec.tile_, metrics_enabled_, pid_, GetZeKernelId(rec.kernel_command_id_),
+                              rec.start_time_, rec.end_time_);
     }
 #endif /* BUILD_WITH_PERFETTO */
 
@@ -1580,10 +1590,8 @@ class ClTraceBuffer {
       str += ", \"dur\": " + std::to_string(UniTimer::GetTimeInUs(rec.end_time_ - rec.start_time_));
       str += ", \"args\": {\"id\": \"" + std::to_string(rec.kid_) + "\"";
       if (metrics_enabled_) {
-        // viewing the metrics on the same local host, so no need to use https
-        str += ", \"metrics\": \"http://localhost:8000/" + EncodeURI(kname) + "/" + std::to_string(rec.kid_) +
-               (device_id != UINT32_MAX ? "/" + std::to_string(device_id) : "") +
-               "\"";
+        str += ", \"metrics\": \"" +
+               MetricsLink(device_id, pid_, GetClKernelCommandId(rec.kernel_command_id_), rec.kid_) + "\"";
       }
       str += "}}";
 
@@ -1625,7 +1633,8 @@ class ClTraceBuffer {
         kname = kname.substr(1, kname.size() - 2);
       }
       PerfettoEmitDeviceSlice(seq_id_, pid, tid, device_id, kname, rec.kid_, rec.implicit_scaling_,
-                              rec.tile_, metrics_enabled_, rec.start_time_, rec.end_time_);
+                              rec.tile_, metrics_enabled_, pid_, GetClKernelCommandId(rec.kernel_command_id_),
+                              rec.start_time_, rec.end_time_);
     }
 #endif /* BUILD_WITH_PERFETTO */
 

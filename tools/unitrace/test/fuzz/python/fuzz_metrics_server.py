@@ -6,11 +6,11 @@
 #
 # Fuzzes the two non-CSV inputs of scripts/metrics/analyzeperfmetrics.py:
 #   - a request to the localhost metrics server (PerfMetricsHTTPServer do_GET),
-#     ParseMetricsRequest(); a returned instance must convert with float() and a
-#     device with int(), as do_GET converts them
+#     ParseMetricsRequest(); the ids of an accepted request must convert with
+#     int(), and its instance with float(), as do_GET and the analyzers do
 #   - the -f/--config options file, ReadOptionsFromFile via ParseArguments()
-# Input: one flag byte (bit 0: config file, bit 1: --result-dir, bit 2: stall
-# sampling), then the request path or the file contents.
+# Input: one flag byte (bit 0: config file; the other bits are unused), then the
+# request path or the file contents.
 
 import sys
 import atheris
@@ -33,10 +33,9 @@ def TestOneInput(data):
     Flag bit 0 set: the rest is a -f/--config options file, parsed by ParseArguments
     (argparse exiting or reporting the file unreadable is a clean rejection).
     Otherwise the rest is a metrics server request path (decoded as latin-1, as
-    http.server does), parsed by ParseMetricsRequest with bit 1 as --result-dir and
-    bit 2 as stall sampling; an accepted request's instance must convert with
-    float() and its device with int(), as do_GET converts them. Any other
-    exception is a finding.
+    http.server does), parsed by ParseMetricsRequest; an accepted request's ids
+    must convert with int(), and its instance with float(), as do_GET and the
+    analyzers convert them. Any other exception is a finding.
     """
     if not data:
         return
@@ -53,11 +52,12 @@ def TestOneInput(data):
 
     # The server gets the path as http.server decodes the request line: latin-1.
     path = body.decode("latin-1")
-    status, kname, instance, device_id = apm.ParseMetricsRequest(path, bool(flags & 2), bool(flags & 4))
+    status, request = apm.ParseMetricsRequest(path)
     if status == "ok":
-        float(instance)
-        if device_id is not None:
-            int(device_id)
+        for value in (request.device, request.pid, request.kernel_id, request.instance):
+            if value is not None:  # a link from before the ids has no pid or kernel id
+                int(value)
+        float(request.instance)
 
 
 if __name__ == "__main__":

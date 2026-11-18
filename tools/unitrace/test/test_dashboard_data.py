@@ -48,13 +48,22 @@ class DataTest(unittest.TestCase):
     def test_stalls_select_trace_kernel_not_gid_order(self):
         frame = app.pd.DataFrame({"Kernel": ["first", "second"], "Offset": ["0x00000100", "0x00000200"]})
         trace = {"traceEvents": [{"name": "second[SIMD32 {1} {2}]",
-                                 "args": {"id": "19", "metrics": "http://localhost:8000/second/19"}}]}
+                                 "args": {"id": "19", "metrics": "http://localhost:8000/host/0/7/3/19"}}]}
         with patch("builtins.open", mock_open(read_data=json.dumps(trace))):
             selected = app.select_eustall_kernel(frame, "19", trace_path="trace.json")
         self.assertEqual(selected["Kernel"].tolist(), ["second"])
         self.assertEqual(app.select_eustall_kernel(frame, kernel_name="first")["Kernel"].tolist(), ["first"])
         with self.assertRaises(ValueError):
             app.select_eustall_kernel(frame, "99")
+
+    def test_stalls_select_kernel_by_pid_and_kernel_id(self):
+        # one name compiled twice, as Triton autotune does: the ids tell them apart
+        frame = app.pd.DataFrame({"Kernel": ["gemm", "gemm"], "Pid": [7, 7], "KernelId": [1, 2],
+                                  "Offset": ["0x00000100", "0x00000200"]})
+        selected = app.select_eustall_kernel(frame, "19", pid="7", kernel_id="2")
+        self.assertEqual(selected["Offset"].tolist(), ["0x00000200"])
+        with self.assertRaises(ValueError):
+            app.select_eustall_kernel(frame, pid="7", kernel_id="9")
 
     def test_hex_offsets(self):
         for value, expected in (("100", "0x0100"), (" 1a0", "0x01a0"),

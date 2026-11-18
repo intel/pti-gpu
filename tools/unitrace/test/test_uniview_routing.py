@@ -51,7 +51,7 @@ class RoutingTest(unittest.TestCase):
             forwarded, metrics = self.run_pdf_mode(
                 directory,
                 '\nKernel,Pid,KernelId\n"kernel",1,2\nSource,Offset,Instruction,Dependency,Active[Events]',
-                "http://localhost:8000/kernel/9",
+                "http://localhost:8000/host/0/7/3/9",
                 ["-n", "3"],
             )
         self.assertEqual(forwarded, ["-n", "3", "-q", metrics])
@@ -62,7 +62,7 @@ class RoutingTest(unittest.TestCase):
             config.write_text("")
             forwarded, metrics = self.run_pdf_mode(
                 directory, "Kernel,GlobalInstanceId,Active[%]",
-                "https://localhost:8000/kernel/9", ["-f", str(config)],
+                "https://localhost:8000/host/0/7/3/9", ["-f", str(config)],
             )
         self.assertEqual(forwarded, ["-f", str(config), "-p", metrics])
 

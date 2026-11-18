@@ -326,6 +326,11 @@ inline std::string GetClKernelCommandName(uint64_t id) {
   return GetVerboseName(&cl_kernel_command_properties_[id]);
 }
 
+// The kernel id behind a kernel instance; 0 when none was assigned (no stall sampling).
+inline uint64_t GetClKernelCommandId(uint64_t id) {
+  return cl_kernel_command_properties_[id].kernel_command_id;
+}
+
 class ClCollector {
  public: // Interface
   static ClCollector* Create(
@@ -1411,6 +1416,9 @@ class ClCollector {
               collector->GetKernelModuleId(instance->props.mangled_name);
         }
         collector->kprops_.insert(std::pair<std::string, ClKernelProps>(instance->props.name, instance->props));
+      } else {
+        // Reuse the first launch's kernel id, so every launch's metrics link matches the stall data.
+        instance->props.kernel_command_id = it->second.kernel_command_id;
       }
 
       instance->kernel_id = UniKernelInstanceId::GetKernelInstanceId();
