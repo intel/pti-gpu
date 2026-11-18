@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "config_node.h"
@@ -242,9 +243,19 @@ static void TestValidation() {
   CHECK(metric_config::CountGroups("A,B") == 2);
 }
 
-static void TestExampleFile() {
+// The shipped example: installed next to this binary, else at its source-tree path.
+static std::string ExampleMetricConfig(const char* argv0) {
+  std::error_code ec;
+  std::filesystem::path installed = std::filesystem::path(argv0).parent_path() / "metric_config.txt";
+  if (std::filesystem::exists(installed, ec)) {
+    return installed.string();
+  }
+  return EXAMPLE_METRIC_CONFIG;
+}
+
+static void TestExampleFile(const std::string& example) {
   std::string error;
-  ConfigNodePtr root = metric_config::Load(EXAMPLE_METRIC_CONFIG, 0, error);
+  ConfigNodePtr root = metric_config::Load(example, 0, error);
   if (root == nullptr) {
     std::cerr << "[FAILED] example: " << error << std::endl;
   }
@@ -335,12 +346,12 @@ static void TestSaveLoadRoundTrip() {
   CHECK(!ConfigNode::save(root, bad_path));
 }
 
-int main() {
+int main(int, char* argv[]) {
   TestValidConfig();
   TestInvalidConfig();
   TestErrorMessages();
   TestValidation();
-  TestExampleFile();
+  TestExampleFile(ExampleMetricConfig(argv[0]));
   TestRanges();
   TestSaveLoadRoundTrip();
   TestDoubleRoundTrip();

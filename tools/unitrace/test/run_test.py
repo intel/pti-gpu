@@ -115,6 +115,25 @@ def contains_non_whitespace(path):
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         return any(not ch.isspace() for ch in f.read())
 
+def mpiexec_command(num_ranks):
+    """mpiexec prefix for num_ranks ranks.
+
+    Open MPI refuses to start as root (some CI runners run tasks as root);
+    its --allow-run-as-root flag is passed in that case. Intel MPI / MPICH neither
+    need nor accept it, so the flavour is detected from `mpiexec --version`.
+    """
+    command = ["mpiexec", "-n", str(num_ranks)]
+    if platform.system() != "Windows" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:
+            version = subprocess.run(["mpiexec", "--version"], capture_output=True, text=True, timeout=30)
+            flavour = version.stdout + version.stderr
+        except (OSError, subprocess.TimeoutExpired):
+            flavour = ""
+        if "Open MPI" in flavour or "OpenRTE" in flavour:
+            command.insert(1, "--allow-run-as-root")
+    return command
+
+
 def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_prog, test_bin_dir, test_output_dir, use_mpiexec=False, num_ranks=1, specific_test_case=None, unitrace_exe_override=None, skip_golden_compare=False, results_subdir=None, signal_name=None, signal_after=None):
     is_python_test = test_case_name.find("python") != -1
     build_dir = test_layout.unitrace_build_dir()
@@ -143,7 +162,7 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
     if scenarios.strip() == "native":
         native_command = []
         if use_mpiexec:
-            native_command.extend(["mpiexec", "-n", str(num_ranks)])
+            native_command.extend(mpiexec_command(num_ranks))
         native_command += [test_case] + args
         print(f"[INFO] Native run (app only, no unitrace): {' '.join(native_command)}")
         if signal_name:
@@ -199,7 +218,7 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
     
     # Add mpiexec if requested
     if use_mpiexec:
-        command.extend(["mpiexec", "-n", str(num_ranks)])
+        command.extend(mpiexec_command(num_ranks))
     
     command.append(unitrace_exe)
     
