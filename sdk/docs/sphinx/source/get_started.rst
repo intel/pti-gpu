@@ -9,4 +9,5 @@ Get Started
    linking
    quickstart
    quickstart_pytorch
+   quickstart_graphs
    samples
