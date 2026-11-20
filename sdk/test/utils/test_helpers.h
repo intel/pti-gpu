@@ -127,7 +127,7 @@ constexpr auto SizeOfLargestViewRecord() {
       sizeof(pti_view_record_memory_fill_v2),        // PTI_VIEW_DEVICE_GPU_MEM_FILL
       sizeof(pti_view_record_memory_copy_p2p_v3),    // PTI_VIEW_DEVICE_GPU_MEM_COPY_P2P
       sizeof(pti_view_record_synchronization),       // PTI_VIEW_DEVICE_SYNCHRONIZATION
-      sizeof(pti_view_record_comms),                 // PTI_VIEW_COMMUNICATION
+      sizeof(pti_view_record_comms_v2),              // PTI_VIEW_COMMUNICATION
   };
   return *std::max_element(kViewSizeLookupTable.begin(), kViewSizeLookupTable.end());
 }

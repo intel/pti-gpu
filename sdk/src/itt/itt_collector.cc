@@ -9,8 +9,10 @@
 #include <ittnotify_config.h>
 #include <spdlog/spdlog.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
+#include <iterator>
 #include <stack>
 #include <string>
 #include <vector>
@@ -31,6 +33,26 @@ inline const __itt_domain *GetCacheCclDomainCollector(const __itt_domain *domain
   }
   return nullptr;
 }
+
+// One entry per oneCCL ITT metadata key captured into a task descriptor.
+struct MetadataField {
+  const char *name;
+  uint64_t ThreadTaskDescriptor::*member;
+};
+
+constexpr MetadataField kMetadataFields[] = {
+    {"send_size", &ThreadTaskDescriptor::send_size_},
+    {"recv_size", &ThreadTaskDescriptor::recv_size_},
+    {"comm_id", &ThreadTaskDescriptor::communicator_id_},
+    {"rank", &ThreadTaskDescriptor::rank_},
+    {"seq_id", &ThreadTaskDescriptor::sequence_number_},
+    // Parent metadata is least frequent, so check it last.
+    {"parent_comm_id", &ThreadTaskDescriptor::parent_communicator_id_},
+};
+constexpr std::size_t kMetadataFieldCount = std::size(kMetadataFields);
+
+// String handles cached on first match, one per kMetadataFields entry.
+std::array<std::atomic<__itt_string_handle *>, kMetadataFieldCount> g_metadata_handles{};
 }  // namespace
 
 ITT_EXTERN_C void ITTAPI IttCollectorSetConfiguration(itt_lib_env::IttCollectorConfig config,
@@ -172,7 +194,7 @@ ITT_EXTERN_C void ITTAPI itt_task_end_collector(const __itt_domain *domain) {
 // The key guarantee: __itt_metadata_add is always downstream of domain
 // creation. oneCCL must create "oneCCL::API" before it can annotate any
 // metadata. It also creates its metadata key strings ("send_size", "recv_size",
-// "comm_id") through the same p_ccl. All three therefore live in p_ccl's
+// "comm_id", "parent_comm_id", "rank", "seq_id") through the same p_ccl. These live in p_ccl's
 // string_list at the time we discover the domain in p_ccl->domain_list.
 //
 // Any other string handles from other libraries are irrelevant to our collector.
@@ -188,18 +210,28 @@ ITT_EXTERN_C void ITTAPI itt_metadata_add_collector(const __itt_domain *domain,
     return;
   }
 
-  if (data == nullptr || type != __itt_metadata_u64 || count != 1) {
+  if (key == nullptr || data == nullptr || type != __itt_metadata_u64 || count != 1) {
     return;
   }
 
-  SPDLOG_DEBUG("{}() Collector - domain: {}, key: {}, send_size: 0x{:#x}", __FUNCTION__,
+  SPDLOG_DEBUG("{}() Collector - domain: {}, key: {}, value: {:#x}", __FUNCTION__,
                domain ? domain->nameA : "NULL", key ? key->strA : "NULL",
                *static_cast<uint64_t *>(data));
 
   if (!IttCollector::task_desc_.empty() && IttCollector::task_desc_.top().domain_ == domain) {
     SPDLOG_DEBUG("{}() Collector - FOUND!!", __FUNCTION__);
 
-    // Helper lambda to check and capture string handles
+    auto &task = IttCollector::task_desc_.top();
+    const uint64_t value = *static_cast<uint64_t *>(data);
+    // Check all cached handles before attempting string matching for uncached keys.
+    for (std::size_t i = 0; i < kMetadataFieldCount; ++i) {
+      if (g_metadata_handles[i].load() == key) {
+        task.*kMetadataFields[i].member = value;
+        return;
+      }
+    }
+
+    // Helper lambda to check and capture string handles after a cache miss.
     auto check_and_capture = [&](auto &handle, const char *target_string) -> bool {
       __itt_string_handle *current_handle = handle.load();
       if (current_handle == key) return true;  // Fast path
@@ -217,13 +249,11 @@ ITT_EXTERN_C void ITTAPI itt_metadata_add_collector(const __itt_domain *domain,
       return false;
     };
 
-    if (check_and_capture(itt_metadata::GetSendSizeHandle(), itt_metadata::kSendSizeString)) {
-      IttCollector::task_desc_.top().send_size_ = *static_cast<uint64_t *>(data);
-    } else if (check_and_capture(itt_metadata::GetRecvSizeHandle(),
-                                 itt_metadata::kRecvSizeString)) {
-      IttCollector::task_desc_.top().recv_size_ = *static_cast<uint64_t *>(data);
-    } else if (check_and_capture(itt_metadata::GetCommIdHandle(), itt_metadata::kCommIdString)) {
-      IttCollector::task_desc_.top().communicator_id_ = *static_cast<uint64_t *>(data);
+    for (std::size_t i = 0; i < kMetadataFieldCount; ++i) {
+      if (check_and_capture(g_metadata_handles[i], kMetadataFields[i].name)) {
+        task.*kMetadataFields[i].member = value;
+        break;
+      }
     }
     return;
   }

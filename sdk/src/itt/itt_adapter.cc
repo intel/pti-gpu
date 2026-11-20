@@ -179,14 +179,6 @@ static __itt_string_handle *ITTAPI itt_string_handle_create_adapter(const char *
   }
   if (h == nullptr) {
     NEW_STRING_HANDLE_A(g, h, h_tail, name);
-
-    if (!__itt_fstrcmp(name, itt_metadata::kSendSizeString)) {
-      itt_metadata::GetSendSizeHandle().store(h);
-    } else if (!__itt_fstrcmp(name, itt_metadata::kRecvSizeString)) {
-      itt_metadata::GetRecvSizeHandle().store(h);
-    } else if (!__itt_fstrcmp(name, itt_metadata::kCommIdString)) {
-      itt_metadata::GetCommIdHandle().store(h);
-    }
   }
   __itt_mutex_unlock(&(g->mutex));
 

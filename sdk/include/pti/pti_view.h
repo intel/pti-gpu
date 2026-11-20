@@ -581,6 +581,29 @@ typedef struct pti_view_record_comms {
 } pti_view_record_comms;
 
 /**
+ * @brief Communication View record type v2, emitted for PTI_VIEW_COMMUNICATION,
+ *        communication provided by oneCCL, supported only for Linux.
+ *        Extends pti_view_record_comms; its leading fields have identical layout.
+ */
+typedef struct pti_view_record_comms_v2 {
+  pti_view_record_base _view_kind;  //!< Base record
+  uint64_t _start_timestamp;        //!< Operation start timestamp, ns
+  uint64_t _end_timestamp;          //!< Operation end timestamp, ns
+  uint32_t _process_id;             //!< Process ID of where the operation observed
+  uint32_t _thread_id;              //!< Thread ID of where the operation observed
+  uint64_t _send_size;              //!< Send buffer size of the communication operation
+  uint64_t _recv_size;              //!< Receive buffer size of the communication operation
+  uint64_t _communicator_id;        //!< Communicator ID of the operation
+  const char *_name;                //!< Operation name
+  uint64_t _parent_communicator_id; //!< Parent communicator ID, 0 if absent
+  uint64_t _rank;                   //!< Rank within the communicator, UINT64_MAX if unavailable
+  uint64_t _sequence_number;        //!< oneCCL task count per task name, communicator, and rank; 0 if unavailable
+} pti_view_record_comms_v2;
+
+PTI_STATIC_ASSERT(offsetof(pti_view_record_comms_v2, _parent_communicator_id) == sizeof(pti_view_record_comms),
+     "pti_view_record_comms_v2 must be an extension of pti_view_record_comms");
+
+/**
  * @brief Function pointer for buffer completed
  *
  * @param buffer

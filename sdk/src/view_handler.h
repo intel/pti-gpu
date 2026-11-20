@@ -1443,7 +1443,7 @@ inline void ZeApiCallsCallback([[maybe_unused]] void* data,
 
 #if defined(PTI_CCL_ITT_COMPILE)
 inline void CommunicationEvent([[maybe_unused]] void* data, CommunicationRecord& rec) {
-  pti_view_record_comms record_comms = {};
+  pti_view_record_comms_v2 record_comms = {};
   record_comms._view_kind._view_kind = pti_view_kind::PTI_VIEW_COMMUNICATION;
 
   record_comms._process_id = rec.pid_;
@@ -1456,6 +1456,9 @@ inline void CommunicationEvent([[maybe_unused]] void* data, CommunicationRecord&
   record_comms._send_size = rec.send_size_;
   record_comms._recv_size = rec.recv_size_;
   record_comms._communicator_id = rec.communicator_id_;
+  record_comms._parent_communicator_id = rec.parent_communicator_id_;
+  record_comms._rank = rec.rank_;
+  record_comms._sequence_number = rec.sequence_number_;
 
   record_comms._name = rec.name_;
 

@@ -328,8 +328,17 @@ inline void DumpRecord(pti_view_record_comms* record) {
   std::cout << "Thread Id: " << record->_thread_id << '\n';
   std::cout << "Send_size: " << record->_send_size << '\n';
   std::cout << "Recv_size: " << record->_recv_size << '\n';
-  std::cout << "Communicator Id: " << record->_communicator_id << '\n';
+  std::cout << "Communicator Id: 0x" << std::hex << record->_communicator_id << std::dec << '\n';
   std::cout << "ITT CMD: <" << record->_name << ">\n";
+}
+
+inline void DumpRecord(pti_view_record_comms_v2* record) {
+  if (nullptr == record) return;
+  DumpRecord(reinterpret_cast<pti_view_record_comms*>(record));
+  std::cout << "Parent Communicator Id: 0x" << std::hex << record->_parent_communicator_id
+            << std::dec << '\n';
+  std::cout << "Rank: " << record->_rank << '\n';
+  std::cout << "Sequence Number: " << record->_sequence_number << '\n';
 }
 
 inline void DumpRecord(pti_view_record_synchronization* record) {

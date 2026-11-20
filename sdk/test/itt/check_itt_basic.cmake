@@ -1,3 +1,9 @@
+#==============================================================
+# Copyright (C) Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+# =============================================================
+
 if("${ITT_BASIC_EXECUTABLE}" STREQUAL "")
   message(FATAL_ERROR "ITT_BASIC_EXECUTABLE must be set")
 endif()

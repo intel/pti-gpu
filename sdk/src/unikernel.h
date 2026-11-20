@@ -105,6 +105,9 @@ struct CommunicationRecord {
   uint64_t recv_size_;
   uint64_t communicator_id_;
   const char* name_;
+  uint64_t parent_communicator_id_;
+  uint64_t rank_;
+  uint64_t sequence_number_;
 };
 
 // This structure enables collectors to avoid retrieving pid and tid multiple times.

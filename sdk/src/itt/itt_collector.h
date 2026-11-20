@@ -29,7 +29,7 @@ using OnIttLoggingCallback = void (*)(void* data, CommunicationRecord& rec);
 #define ITTAPI_CDECL
 #endif  // PTI_CCL_ITT_COMPILE
 
-#include "itt_metadata.h"
+#include <ittnotify.h>
 
 struct ThreadTaskDescriptor {
   __itt_domain* domain_;
@@ -39,6 +39,9 @@ struct ThreadTaskDescriptor {
   uint64_t send_size_;
   uint64_t recv_size_;
   uint64_t communicator_id_;
+  uint64_t parent_communicator_id_;
+  uint64_t rank_;
+  uint64_t sequence_number_;
 
   explicit ThreadTaskDescriptor(const __itt_domain* d = nullptr,
                                 const __itt_string_handle* n = nullptr, uint64_t start = 0)
@@ -47,7 +50,10 @@ struct ThreadTaskDescriptor {
         start_time_(start),
         send_size_(0),
         recv_size_(0),
-        communicator_id_(0) {}
+        communicator_id_(0),
+        parent_communicator_id_(0),
+        rank_(UINT64_MAX),
+        sequence_number_(0) {}
 };
 
 class IttCollector {
@@ -129,6 +135,9 @@ class IttCollector {
       itt_runtime_rec_.send_size_ = rec.send_size_;
       itt_runtime_rec_.recv_size_ = rec.recv_size_;
       itt_runtime_rec_.communicator_id_ = rec.communicator_id_;
+      itt_runtime_rec_.parent_communicator_id_ = rec.parent_communicator_id_;
+      itt_runtime_rec_.rank_ = rec.rank_;
+      itt_runtime_rec_.sequence_number_ = rec.sequence_number_;
       itt_runtime_rec_.name_ = rec.name_ ? rec.name_->strA : nullptr;
 
       itt_cb(nullptr, itt_runtime_rec_);

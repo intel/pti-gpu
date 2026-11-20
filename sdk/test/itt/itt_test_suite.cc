@@ -12,10 +12,12 @@
 #include <gtest/gtest.h>
 #include <ittnotify.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -83,10 +85,16 @@ void ExpectTrivialCollectorTaskCounts(const char *ccl_domain, const char *trivia
 class IttTest : public ::testing::Test {
  protected:
   static inline std::vector<pti_view_record_comms> *comms_vector_ = nullptr;
+  static inline std::vector<pti_view_record_comms_v2> *comms_v2_vector_ = nullptr;
   static inline std::mutex buffer_mutex_;
   static inline constexpr std::string_view kCclDomain = "oneCCL::API";
   static inline constexpr std::string_view kTrivialDomain = "trivial::API";
   static constexpr uint32_t kSleepTimeMs = 5;
+
+  void SetUp() override {
+    comms_vector_ = nullptr;
+    comms_v2_vector_ = nullptr;
+  }
 
   // Functions for PTI buffer management
 
@@ -105,7 +113,7 @@ class IttTest : public ::testing::Test {
     std::lock_guard<std::mutex> lock(buffer_mutex_);
 
     // Check comms_vector_ validity - use non-fatal ADD_FAILURE to avoid leak
-    if (!comms_vector_) {
+    if (!comms_vector_ && !comms_v2_vector_) {
       ADD_FAILURE() << __FUNCTION__ << " CommsVector is null";
       samples_utils::AlignedDealloc(buf);
       return;
@@ -130,7 +138,12 @@ class IttTest : public ::testing::Test {
           break;
         }
         case pti_view_kind::PTI_VIEW_COMMUNICATION: {
-          comms_vector_->push_back(*reinterpret_cast<pti_view_record_comms *>(ptr));
+          if (comms_vector_) {
+            comms_vector_->push_back(*reinterpret_cast<pti_view_record_comms *>(ptr));
+          }
+          if (comms_v2_vector_) {
+            comms_v2_vector_->push_back(*reinterpret_cast<pti_view_record_comms_v2 *>(ptr));
+          }
           break;
         }
         default: {
@@ -697,6 +710,265 @@ TEST_F(IttTest, Task_Begin_Handlecreate_Addmetadata_End) {
   ASSERT_EQ(local_records_vector[0]._thread_id, utils::GetTid()) << "TID mismatch in ITT record";
 }
 
+TEST_F(IttTest, Task_Metadata_MockedAllreduceV2) {
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto task = __itt_string_handle_create("allreduce");
+  struct Metadata {
+    const char *key;
+    uint64_t value;
+  };
+  for (uint64_t sequence : {1U, 2U}) {
+    Metadata fields[] = {{"comm_id", 0x200},   {"parent_comm_id", 0x100}, {"rank", 2},
+                         {"seq_id", sequence}, {"send_size", 4096},       {"recv_size", 4096}};
+    __itt_task_begin(domain, __itt_null, __itt_null, task);
+    for (auto &field : fields) {
+      auto key = __itt_string_handle_create(field.key);
+      __itt_metadata_add(domain, __itt_null, key, __itt_metadata_u64, 1, &field.value);
+    }
+    __itt_task_end(domain);
+  }
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+  PtiEpilog();
+
+  ASSERT_EQ(records.size(), 3U);
+  for (const auto &record : records) {
+    EXPECT_EQ(record._view_kind._view_kind, PTI_VIEW_COMMUNICATION);
+    EXPECT_STREQ(record._name, "allreduce");
+    EXPECT_GT(record._end_timestamp, record._start_timestamp);
+    EXPECT_EQ(record._process_id, utils::GetPid());
+    EXPECT_EQ(record._thread_id, utils::GetTid());
+  }
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto &record = records[i];
+    EXPECT_EQ(record._communicator_id, 0x200U);
+    EXPECT_EQ(record._parent_communicator_id, 0x100U);
+    EXPECT_EQ(record._rank, 2U);
+    EXPECT_EQ(record._sequence_number, i + 1);
+    EXPECT_EQ(record._send_size, 4096U);
+    EXPECT_EQ(record._recv_size, 4096U);
+  }
+  EXPECT_EQ(records.back()._parent_communicator_id, 0U);
+  EXPECT_EQ(records.back()._rank, UINT64_MAX);
+  EXPECT_EQ(records.back()._sequence_number, 0U);
+}
+
+TEST_F(IttTest, Task_Metadata_CapturesCommunicatorHierarchy) {
+  constexpr std::string_view kOuterTaskName = "CommunicatorHierarchyOuter";
+  constexpr std::string_view kInnerTaskName = "CommunicatorHierarchyInner";
+  constexpr std::string_view kUnannotatedTaskName = "CommunicatorHierarchyUnannotated";
+  constexpr uint64_t kSendSize = 0x2800000;
+  constexpr uint64_t kRecvSize = 0x1400000;
+  constexpr uint64_t kCommId = 0x91908c892bd02380;
+  constexpr uint64_t kParentCommId = 0xfedcba9876543210;
+  constexpr uint64_t kRank = 1;
+  constexpr uint64_t kSequenceNumber = 0x123456789abcdef0;
+  struct MetadataValue {
+    const char *key;
+    uint64_t outer_value;
+    uint64_t inner_value;
+  };
+  MetadataValue metadata[] = {{"send_size", kSendSize, 0}, {"recv_size", kRecvSize, 0},
+                              {"comm_id", kCommId, 0},     {"parent_comm_id", kParentCommId, 0},
+                              {"rank", kRank, 0},          {"seq_id", kSequenceNumber, UINT64_MAX}};
+  std::vector<pti_view_record_comms_v2> local_records_vector;
+  std::vector<pti_view_record_comms> legacy_records_vector;
+  comms_v2_vector_ = &local_records_vector;
+  comms_vector_ = &legacy_records_vector;
+
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto outer_task = __itt_string_handle_create(kOuterTaskName.data());
+  auto inner_task = __itt_string_handle_create(kInnerTaskName.data());
+  auto unannotated_task = __itt_string_handle_create(kUnannotatedTaskName.data());
+
+  __itt_task_begin(domain, __itt_null, __itt_null, outer_task);
+  for (auto &field : metadata) {
+    auto key = __itt_string_handle_create(field.key);
+    __itt_metadata_add(domain, __itt_null, key, __itt_metadata_u64, 1, &field.outer_value);
+  }
+
+  __itt_task_begin(domain, __itt_null, __itt_null, inner_task);
+  for (auto &field : metadata) {
+    auto key = __itt_string_handle_create(field.key);
+    __itt_metadata_add(domain, __itt_null, key, __itt_metadata_u64, 1, &field.inner_value);
+  }
+  __itt_task_end(domain);
+  __itt_task_end(domain);
+
+  __itt_task_begin(domain, __itt_null, __itt_null, unannotated_task);
+  __itt_task_end(domain);
+
+  PtiEpilog();
+
+  ASSERT_EQ(local_records_vector.size(), 3U);
+  ASSERT_STREQ(local_records_vector[0]._name, kInnerTaskName.data());
+  ASSERT_STREQ(local_records_vector[1]._name, kOuterTaskName.data());
+  ASSERT_STREQ(local_records_vector[2]._name, kUnannotatedTaskName.data());
+
+  ASSERT_EQ(legacy_records_vector.size(), local_records_vector.size());
+  for (std::size_t record_index = 0; record_index < local_records_vector.size(); ++record_index) {
+    const auto &legacy_record = legacy_records_vector[record_index];
+    const auto &v2_record = local_records_vector[record_index];
+    EXPECT_EQ(legacy_record._view_kind._view_kind, v2_record._view_kind._view_kind);
+    EXPECT_EQ(legacy_record._start_timestamp, v2_record._start_timestamp);
+    EXPECT_EQ(legacy_record._end_timestamp, v2_record._end_timestamp);
+    EXPECT_EQ(legacy_record._process_id, v2_record._process_id);
+    EXPECT_EQ(legacy_record._thread_id, v2_record._thread_id);
+    EXPECT_EQ(legacy_record._send_size, v2_record._send_size);
+    EXPECT_EQ(legacy_record._recv_size, v2_record._recv_size);
+    EXPECT_EQ(legacy_record._communicator_id, v2_record._communicator_id);
+    EXPECT_EQ(legacy_record._name, v2_record._name);
+  }
+
+  const auto &outer_record = local_records_vector[1];
+  EXPECT_EQ(outer_record._send_size, kSendSize);
+  EXPECT_EQ(outer_record._recv_size, kRecvSize);
+  EXPECT_EQ(outer_record._communicator_id, kCommId);
+  EXPECT_EQ(outer_record._parent_communicator_id, kParentCommId);
+  EXPECT_EQ(outer_record._rank, kRank);
+  EXPECT_EQ(outer_record._sequence_number, kSequenceNumber);
+
+  for (const auto *record : {&local_records_vector[0], &local_records_vector[2]}) {
+    EXPECT_EQ(record->_send_size, 0U);
+    EXPECT_EQ(record->_recv_size, 0U);
+    EXPECT_EQ(record->_communicator_id, 0U);
+    EXPECT_EQ(record->_parent_communicator_id, 0U);
+  }
+  EXPECT_EQ(local_records_vector[0]._sequence_number, UINT64_MAX);
+  EXPECT_EQ(local_records_vector[2]._sequence_number, 0U);
+  EXPECT_EQ(local_records_vector[0]._rank, 0U);
+  EXPECT_EQ(local_records_vector[2]._rank, UINT64_MAX);
+}
+
+TEST_F(IttTest, Task_Metadata_CapturesSequenceHandleBeforeEnable) {
+  constexpr uint64_t kSequenceNumber = 0xfedcba9876543210;
+  std::vector<pti_view_record_comms_v2> local_records_vector;
+  comms_v2_vector_ = &local_records_vector;
+
+  // Exercise an ITT handle that exists before the core collector is initialized.
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto seq_key = __itt_string_handle_create("seq_id");
+  ASSERT_NE(seq_key, nullptr);
+
+  PtiProlog();
+
+  auto task = __itt_string_handle_create("SequenceHandleBeforeEnable");
+  uint64_t sequence_number = kSequenceNumber;
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, &sequence_number);
+  __itt_task_end(domain);
+
+  PtiEpilog();
+
+  ASSERT_EQ(local_records_vector.size(), 1U);
+  EXPECT_EQ(local_records_vector[0]._sequence_number, kSequenceNumber);
+}
+
+TEST_F(IttTest, Task_Metadata_PreservesSequenceIdsAcrossCommunicators) {
+  struct ExpectedRecord {
+    uint64_t communicator_id;
+    uint64_t sequence_number;
+  };
+  ExpectedRecord expected[] = {
+      {0x100, 1}, {0x200, 1}, {0x100, 2}, {0x200, UINT64_MAX}, {0x100, 0}, {0x200, 2},
+  };
+  std::vector<pti_view_record_comms_v2> local_records_vector;
+  comms_v2_vector_ = &local_records_vector;
+
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto other_domain = __itt_domain_create(kTrivialDomain.data());
+  auto task = __itt_string_handle_create("SequenceIdsAcrossCommunicators");
+  auto comm_key = __itt_string_handle_create("comm_id");
+  auto seq_key = __itt_string_handle_create("seq_id");
+  uint64_t stray_sequence_number = 0xdeadbeef;
+
+  // Metadata outside a task must not leak into the next task.
+  __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, &stray_sequence_number);
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+
+  for (auto &record : expected) {
+    __itt_task_begin(domain, __itt_null, __itt_null, task);
+    __itt_metadata_add(domain, __itt_null, comm_key, __itt_metadata_u64, 1,
+                       &record.communicator_id);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, &record.sequence_number);
+    // Another domain must not overwrite the active oneCCL task's sequence ID.
+    __itt_metadata_add(other_domain, __itt_null, seq_key, __itt_metadata_u64, 1,
+                       &stray_sequence_number);
+    __itt_task_end(domain);
+  }
+
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+
+  PtiEpilog();
+
+  ASSERT_EQ(local_records_vector.size(), std::size(expected) + 2);
+  EXPECT_EQ(local_records_vector.front()._sequence_number, 0U);
+  EXPECT_EQ(local_records_vector.back()._sequence_number, 0U);
+  for (std::size_t i = 0; i < std::size(expected); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(local_records_vector[i + 1]._communicator_id, expected[i].communicator_id);
+    EXPECT_EQ(local_records_vector[i + 1]._sequence_number, expected[i].sequence_number);
+  }
+}
+
+TEST_F(IttTest, Task_Metadata_IgnoresInvalidCommunicatorValues) {
+  constexpr std::string_view kTaskName = "InvalidCommunicatorMetadata";
+  constexpr uint64_t kValidSequenceNumber = 0x123456789abcdef0;
+  uint64_t values[] = {1, 2};
+  std::vector<pti_view_record_comms_v2> local_records_vector;
+  comms_v2_vector_ = &local_records_vector;
+
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto task = __itt_string_handle_create(kTaskName.data());
+  auto parent_key = __itt_string_handle_create("parent_comm_id");
+  auto rank_key = __itt_string_handle_create("rank");
+  auto seq_key = __itt_string_handle_create("seq_id");
+  auto unknown_key = __itt_string_handle_create("unknown_metadata");
+
+  for (uint64_t sequence_number : {uint64_t{0}, kValidSequenceNumber}) {
+    __itt_task_begin(domain, __itt_null, __itt_null, task);
+    if (sequence_number != 0) {
+      __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, &sequence_number);
+    }
+    __itt_metadata_add(domain, __itt_null, parent_key, __itt_metadata_u32, 1, values);
+    __itt_metadata_add(domain, __itt_null, rank_key, __itt_metadata_u64, 2, values);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u32, 1, values);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_s64, 1, values);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 0, values);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 2, values);
+    __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, nullptr);
+    __itt_metadata_add(domain, __itt_null, parent_key, __itt_metadata_u64, 1, nullptr);
+    __itt_metadata_add(domain, __itt_null, nullptr, __itt_metadata_u64, 1, values);
+    __itt_metadata_add(domain, __itt_null, unknown_key, __itt_metadata_u64, 1, values);
+    __itt_task_end(domain);
+  }
+
+  PtiEpilog();
+
+  ASSERT_EQ(local_records_vector.size(), 2U);
+  for (const auto &record : local_records_vector) {
+    EXPECT_EQ(record._send_size, 0U);
+    EXPECT_EQ(record._recv_size, 0U);
+    EXPECT_EQ(record._communicator_id, 0U);
+    EXPECT_EQ(record._parent_communicator_id, 0U);
+    EXPECT_EQ(record._rank, UINT64_MAX);
+  }
+  EXPECT_EQ(local_records_vector[0]._sequence_number, 0U);
+  EXPECT_EQ(local_records_vector[1]._sequence_number, kValidSequenceNumber);
+}
+
 TEST_F(IttTest, EnableDisableTrace) {
   constexpr std::string_view kTaskName = "EnableDisableTrace";
   constexpr int kExpectedRecords = 1;  // Only the first task should be recorded
@@ -822,25 +1094,34 @@ TEST_F(IttTest, MultiThreaded_PidTid_Validation) {
   constexpr int kTasksPerThread = 2;
   constexpr int kExpectedRecords = kNumThreads * kTasksPerThread;
 
-  std::vector<pti_view_record_comms> local_records_vector;
+  constexpr uint64_t kSequenceBase = uint64_t{1} << 40;
+  std::vector<pti_view_record_comms_v2> local_records_vector;
   local_records_vector.reserve(kExpectedRecords);
-  comms_vector_ = &local_records_vector;
+  comms_v2_vector_ = &local_records_vector;
 
   PtiProlog();
 
   auto domain = __itt_domain_create(kCclDomain.data());
+  auto seq_key = __itt_string_handle_create("seq_id");
   std::vector<std::thread> threads;
   std::vector<uint32_t> thread_ids(kNumThreads);
+  std::atomic<int> ready_threads{0};
 
   // Launch multiple threads
   for (int i = 0; i < kNumThreads; ++i) {
     threads.emplace_back([&, i]() {
       thread_ids[i] = utils::GetTid();  // Capture actual TID
+      ++ready_threads;
+      while (ready_threads.load() != kNumThreads) {
+        std::this_thread::yield();
+      }
 
       for (int j = 0; j < kTasksPerThread; ++j) {
         std::string task_name = "thread_" + std::to_string(i) + "_task_" + std::to_string(j);
         auto task = __itt_string_handle_create(task_name.c_str());
         __itt_task_begin(domain, __itt_null, __itt_null, task);
+        uint64_t sequence_number = kSequenceBase + i * kTasksPerThread + j;
+        __itt_metadata_add(domain, __itt_null, seq_key, __itt_metadata_u64, 1, &sequence_number);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         __itt_task_end(domain);
       }
@@ -876,9 +1157,17 @@ TEST_F(IttTest, MultiThreaded_PidTid_Validation) {
       << observed_tids.size();
 
   // Verify captured TIDs match recorded TIDs
-  for (uint32_t tid : thread_ids) {
+  for (int i = 0; i < kNumThreads; ++i) {
+    uint32_t tid = thread_ids[i];
     ASSERT_TRUE(observed_tids.find(tid) != observed_tids.end())
         << "Expected TID " << tid << " not found in records";
+    std::vector<uint64_t> sequence_numbers;
+    for (const auto &record : local_records_vector) {
+      if (record._thread_id == tid) sequence_numbers.push_back(record._sequence_number);
+    }
+    uint64_t first_sequence = kSequenceBase + i * kTasksPerThread;
+    EXPECT_THAT(sequence_numbers,
+                ::testing::UnorderedElementsAre(first_sequence, first_sequence + 1));
   }
 }
 

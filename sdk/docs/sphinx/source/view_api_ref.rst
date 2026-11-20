@@ -63,6 +63,7 @@ Record structures contain profiling data passed to callbacks:
 * :ref:`pti_view_record_external_correlation <pti_view_record_external_correlation>` - External correlation record
 * :ref:`pti_view_record_overhead <pti_view_record_overhead>` - Overhead record
 * :ref:`pti_view_record_comms <pti_view_record_comms>` - Communication record (oneCCL, Linux only)
+* :ref:`pti_view_record_comms_v2 <pti_view_record_comms_v2>` - Communication record v2 (extended)
 
 Enumerators
 ===========
@@ -212,6 +213,44 @@ Structures
 .. _pti_view_record_comms:
 .. doxygenstruct::   pti_view_record_comms
    :members:
+
+.. _pti_view_record_comms_v2:
+.. doxygenstruct::   pti_view_record_comms_v2
+   :members:
+
+Communication record metadata
+-----------------------------
+
+PTI emits ``pti_view_record_comms_v2`` for ``PTI_VIEW_COMMUNICATION``. Its
+initial fields match the unchanged ``pti_view_record_comms`` layout, so
+existing applications can continue reading the original fields and advancing
+through buffers with ``ptiViewGetNextRecord``.
+
+PTI populates the following ``pti_view_record_comms_v2`` fields from oneCCL
+ITT metadata:
+
+* ``_communicator_id``: the communicator ID, from ``comm_id``.
+* ``_parent_communicator_id``: the parent communicator ID, from ``parent_comm_id``.
+* ``_rank``: the process's rank within the communicator, from ``rank``.
+* ``_sequence_number``: the collective or point-to-point sequence number, from ``seq_id``.
+
+All four fields are unsigned 64-bit integers. If oneCCL does not provide the
+corresponding metadata, the communicator ID fields and ``_sequence_number``
+remain zero, and ``_rank`` is set to ``UINT64_MAX``. Zero remains a valid rank;
+PTI also preserves a zero ``seq_id`` value when supplied by oneCCL.
+
+Use ``pti_view_record_comms_v2`` and the updated PTI headers and library to
+access the parent communicator ID and rank. Legacy consumers do not need
+to change their record type.
+
+``pti_view_record_comms_v2`` requires PTI 1.3 or later at runtime. Older PTI
+libraries emit only the ``pti_view_record_comms`` fields, so reading the
+extended fields would access memory beyond the end of the record. Because all
+PTI 1.x releases share the ``libpti_view.so.1`` soname, the dynamic loader does
+not detect this mismatch. Applications that may run against an older PTI
+runtime should check ``ptiVersion()`` before reading the extended fields and
+otherwise read only the ``pti_view_record_comms`` fields. The
+``view_record_versioned`` sample demonstrates this pattern.
 
 Enumerators
 -----------

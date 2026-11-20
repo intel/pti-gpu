@@ -39,7 +39,6 @@
 
 #include "itt/itt_adapter.h"
 #include "itt/itt_lib_env.h"
-#include "itt/itt_metadata.h"
 
 #endif  // PTI_CCL_ITT_COMPILE
 

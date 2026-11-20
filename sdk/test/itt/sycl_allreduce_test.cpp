@@ -33,7 +33,7 @@ using namespace sycl;
 #include "samples_utils.h"
 
 // Global vector to store communication records
-std::vector<pti_view_record_comms> comms_vector;
+std::vector<pti_view_record_comms_v2> comms_vector;
 std::mutex buffer_mutex;
 
 // A lower bound of records to expect
@@ -90,7 +90,7 @@ void ParseBuffer(unsigned char *buf, std::size_t buf_size, std::size_t valid_buf
       }
       case pti_view_kind::PTI_VIEW_COMMUNICATION: {
         // Capture the record into the vector
-        comms_vector.push_back(*reinterpret_cast<pti_view_record_comms *>(ptr));
+        comms_vector.push_back(*reinterpret_cast<pti_view_record_comms_v2 *>(ptr));
         break;
       }
       default: {
@@ -161,14 +161,34 @@ int main(int argc, char *argv[]) {
     atexit(mpi_finalize);
 
     const auto gpu_check_result = check_sycl_gpu_device_count(device_type, "sycl_allreduce_test");
+    constexpr int insufficient_gpus = 1;
+    constexpr int gpu_query_failed = 2;
+    int gpu_status = 0;
     if (gpu_check_result == gpu_availability::query_failed) {
+        gpu_status = gpu_query_failed;
+    } else if (gpu_check_result == gpu_availability::insufficient) {
+        gpu_status = insufficient_gpus;
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &gpu_status, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (gpu_status == gpu_query_failed) {
         return 1;
     }
-    if (gpu_check_result == gpu_availability::insufficient) {
+    if (gpu_status == insufficient_gpus) {
         return PTI_CCL_TEST_SKIP_RETURN_CODE;
     }
 
 #if defined(USE_PTI_VIEW)
+    const auto runtime_version = ptiVersion();
+    int supports_comms_v2 = runtime_version._major > 1 ||
+                            (runtime_version._major == 1 && runtime_version._minor >= 3);
+    MPI_Allreduce(MPI_IN_PLACE, &supports_comms_v2, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    if (!supports_comms_v2) {
+        if (rank == 0) {
+            std::cerr << "WARNING: Skipping sycl_allreduce_test: v2 communication records "
+                         "require PTI 1.3 or later on every rank.\n";
+        }
+        return PTI_CCL_TEST_SKIP_RETURN_CODE;
+    }
     PTI_CHECK_SUCCESS(ptiViewSetCallbacks(ProvideBuffer, ParseBuffer));
     StartTracing();
 #endif

@@ -215,6 +215,131 @@ if(HAVE_SYCL)
 
   # Exercise self-registration with real oneCCL workloads. Keeping
   # INTEL_LIBITTNOTIFY64 empty verifies registration before oneCCL's first ITT call.
+  option(PTI_BUILD_SYCL_ALLREDUCE_TEST "Build sycl_allreduce_test" ON)
+  find_package(MPI QUIET COMPONENTS CXX)
+
+  if(EXISTS "/etc/os-release")
+    file(STRINGS "/etc/os-release" os_release)
+    foreach(_line ${os_release})
+      if(_line MATCHES "^ID=")
+        string(REGEX REPLACE "^ID=\"?([^\"]*)\"?" "\\1" os_id "${_line}")
+      endif()
+    endforeach()
+  endif()
+
+  option(PTI_BUILD_TEST_MULTIPLE_SPLIT_2 "Build test_multiple_split_2" ON)
+
+  if (MPI_CXX_FOUND AND PTI_BUILD_TEST_MULTIPLE_SPLIT_2)
+    # Discover the C API first: older oneCCL2 configs check for the oneCCL target.
+    find_package(oneCCL2 2022.3 QUIET HINTS "$ENV{CCL_ROOT}")
+    if (oneCCL2_FOUND AND TARGET oneCCL2)
+      find_package(Threads REQUIRED)
+      include(CheckCXXSourceCompiles)
+      include(CMakePushCheckState)
+      cmake_push_check_state(RESET)
+      set(CMAKE_REQUIRED_FLAGS "-fsycl")
+      set(CMAKE_REQUIRED_LINK_OPTIONS "-fsycl")
+      set(CMAKE_REQUIRED_LIBRARIES oneCCL2 MPI::MPI_CXX Threads::Threads)
+      check_cxx_source_compiles([=[
+        #include <sycl/sycl.hpp>
+        #include <oneapi/ccl.h>
+
+        int main() {
+          sycl::queue queue;
+          int version = 0;
+          return onecclGetVersion(&version) != onecclSuccess;
+        }
+      ]=] PTI_ONECCL2_SYCL_COMPILES)
+      cmake_pop_check_state()
+
+      if (PTI_ONECCL2_SYCL_COMPILES)
+        if (TARGET Pti::pti_view)
+          get_target_property(pti_view_imported Pti::pti_view IMPORTED)
+          if (pti_view_imported)
+            cmake_push_check_state(RESET)
+            get_target_property(CMAKE_REQUIRED_INCLUDES Pti::pti_view INTERFACE_INCLUDE_DIRECTORIES)
+            # Recheck when an existing build switches PTI installations.
+            unset(PTI_COMMS_V2_HEADERS_COMPILE CACHE)
+            check_cxx_source_compiles([=[
+              #include <pti/pti_version.h>
+              #include <pti/pti_view.h>
+
+              static_assert(PTI_VERSION_MAJOR > 1 ||
+                            (PTI_VERSION_MAJOR == 1 && PTI_VERSION_MINOR >= 3),
+                            "PTI 1.3 or later is required");
+
+              int main() { return sizeof(pti_view_record_comms_v2); }
+            ]=] PTI_COMMS_V2_HEADERS_COMPILE)
+            cmake_pop_check_state()
+
+            if (NOT PTI_COMMS_V2_HEADERS_COMPILE)
+              message(FATAL_ERROR
+                      "PTI tracing for the split samples requires PTI 1.3 or later "
+                      "with v2 communication records.")
+            endif()
+          endif()
+        endif()
+
+        add_executable(test_multiple_split_2 test_multiple_split_2.cpp)
+        target_compile_options(test_multiple_split_2 PRIVATE -fsycl)
+        # oneCCL's public headers use anonymous structs inside unions.
+        target_compile_options(test_multiple_split_2 PRIVATE
+                               $<$<CXX_COMPILER_ID:IntelLLVM,Clang>:-Wno-gnu-anonymous-struct>
+                               $<$<CXX_COMPILER_ID:IntelLLVM,Clang>:-Wno-nested-anon-types>)
+        target_link_options(test_multiple_split_2 PRIVATE -fsycl)
+        target_include_directories(test_multiple_split_2 PRIVATE
+                                   "${CMAKE_CURRENT_SOURCE_DIR}/../../samples/samples_utilities")
+        target_compile_definitions(test_multiple_split_2 PRIVATE
+                                   $<$<TARGET_EXISTS:Pti::pti_view>:USE_PTI_VIEW>)
+        target_link_libraries(test_multiple_split_2 PRIVATE oneCCL2 MPI::MPI_CXX Threads::Threads
+                              $<TARGET_NAME_IF_EXISTS:Pti::pti_view>)
+      else()
+        message(WARNING
+                "Skipping test_multiple_split_2: SYCL/oneCCL2 compile and link check failed.")
+      endif()
+    else()
+      message(WARNING "test_multiple_split_2 require oneCCL2 2022.3 or later.")
+    endif()
+  endif()
+
+  if (MPI_CXX_FOUND AND PTI_BUILD_SYCL_ALLREDUCE_TEST AND NOT os_id STREQUAL "rocky")
+    find_package(oneCCL 2021.17 QUIET)
+    if (TARGET oneCCL)
+      # In oneCCL installs that ship the oneCCL2 C API, libccl.so may point to
+      # libccl.so.2 (the C API). The legacy C++ API used by these samples is in
+      # libccl.so.1, which itself depends on libccl.so.2. Link libccl.so.1 directly
+      # when present. The resulting ld "libccl.so.2 ... may conflict with
+      # libccl.so.1" warning is expected.
+      get_target_property(oneCCL_LIBRARY oneCCL IMPORTED_LOCATION)
+      get_filename_component(oneCCL_LIBRARY_DIR "${oneCCL_LIBRARY}" DIRECTORY)
+      if (EXISTS "${oneCCL_LIBRARY_DIR}/libccl.so.1")
+        set_target_properties(oneCCL PROPERTIES
+                             IMPORTED_LOCATION "${oneCCL_LIBRARY_DIR}/libccl.so.1")
+      endif()
+      add_executable(sycl_allreduce_test sycl_allreduce_test.cpp)
+      target_compile_definitions(sycl_allreduce_test PRIVATE
+        PTI_CCL_TEST_SKIP_RETURN_CODE=${PTI_CCL_TEST_SKIP_RETURN_CODE})
+
+      target_link_options(sycl_allreduce_test PUBLIC -fsycl)
+      target_compile_options(sycl_allreduce_test PUBLIC -fsycl -Wno-unused-parameter)
+
+      get_target_property(oneCCL_PATH oneCCL INTERFACE_INCLUDE_DIRECTORIES)
+      get_filename_component(oneCCL_ROOT ${oneCCL_PATH} DIRECTORY)
+
+      target_include_directories(sycl_allreduce_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../samples/samples_utilities"
+                                                             "${CMAKE_CURRENT_SOURCE_DIR}/../../src/utils"
+                                                             "${CMAKE_CURRENT_SOURCE_DIR}/../../samples/itt_ccl/ccl_helpers")
+      target_include_directories(sycl_allreduce_test SYSTEM PRIVATE ${oneCCL_ROOT}/share/doc/ccl/examples/include)
+
+      target_compile_definitions(
+        sycl_allreduce_test
+        PRIVATE $<$<TARGET_EXISTS:Pti::pti_view>:USE_PTI_VIEW>
+      )
+
+      target_link_libraries(sycl_allreduce_test PUBLIC oneCCL MPI::MPI_CXX $<TARGET_NAME_IF_EXISTS:Pti::pti_view> ${FS_LIB})
+    endif()
+  endif()
+
   if (TARGET sycl_allreduce_usm_test)
     find_package(oneCCL 2021.17 QUIET)
     find_package(MPI QUIET)
@@ -223,10 +348,14 @@ if(HAVE_SYCL)
       add_test(NAME sycl_allreduce_usm_test
               COMMAND ${CMAKE_COMMAND} -E env
                       "INTEL_LIBITTNOTIFY64="
+                      "CCL_ATL_TRANSPORT=mpi"
                       ${MPIEXEC_EXECUTABLE} -n 2
                       $<TARGET_FILE:sycl_allreduce_usm_test> gpu device)
       set_tests_properties(sycl_allreduce_usm_test PROPERTIES
         SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
+        TIMEOUT 180
+        PROCESSORS 2
+        SKIP_RETURN_CODE 77
         LABELS "functional;ccl;itt")
     endif()
   endif()
@@ -239,10 +368,52 @@ if(HAVE_SYCL)
       add_test(NAME sycl_allreduce_test
               COMMAND ${CMAKE_COMMAND} -E env
                       "INTEL_LIBITTNOTIFY64="
+                      "CCL_ATL_TRANSPORT=mpi"
                       ${MPIEXEC_EXECUTABLE} -n 2
                       $<TARGET_FILE:sycl_allreduce_test> gpu)
       set_tests_properties(sycl_allreduce_test PROPERTIES
         SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
+        TIMEOUT 180
+        PROCESSORS 2
+        SKIP_RETURN_CODE 77
+        LABELS "functional;ccl;itt")
+    endif()
+  endif()
+
+  if (TARGET sycl_allreduce_split_test)
+    find_package(MPI QUIET)
+
+    if (MPI_FOUND)
+      add_test(NAME sycl_allreduce_split_test
+              COMMAND ${CMAKE_COMMAND} -E env
+                      "INTEL_LIBITTNOTIFY64="
+                      "CCL_PLUGIN=ONECCL_LEGACY"
+                      "CCL_ATL_TRANSPORT=mpi"
+                      ${MPIEXEC_EXECUTABLE} -n 4
+                      $<TARGET_FILE:sycl_allreduce_split_test>)
+      set_tests_properties(sycl_allreduce_split_test PROPERTIES
+        TIMEOUT 180
+        PROCESSORS 4
+        SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
+        LABELS "functional;ccl;itt")
+    endif()
+  endif()
+
+  if (TARGET test_multiple_split_2)
+    find_package(MPI QUIET)
+
+    if (MPI_FOUND AND MPIEXEC_EXECUTABLE)
+      add_test(NAME test_multiple_split_2
+              COMMAND ${CMAKE_COMMAND} -E env
+                      "INTEL_LIBITTNOTIFY64="
+                      "CCL_PLUGIN=ONECCL_LEGACY"
+                      "CCL_ATL_TRANSPORT=mpi"
+                      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 8 ${MPIEXEC_PREFLAGS}
+                      $<TARGET_FILE:test_multiple_split_2> ${MPIEXEC_POSTFLAGS})
+      set_tests_properties(test_multiple_split_2 PROPERTIES
+        TIMEOUT 180
+        PROCESSORS 8
+        SKIP_RETURN_CODE 77
         LABELS "functional;ccl;itt")
     endif()
   endif()
