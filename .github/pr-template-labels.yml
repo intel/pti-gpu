@@ -1,0 +1,23 @@
+# Labels that .github/workflows/pr_labels.yml sets from the PR description
+# (github/issue-labeler). A label is added when its checkbox in
+# .github/pull_request_template.md is checked, and removed when it is not
+# (sync-labels). Labels that are not in this file are not touched.
+# Keep the item texts in sync with the PR template.
+# One regex for each label: the action requires ALL regexes of a list to match.
+# Each regex ends after the full item text, with " -" or the end of the line,
+# so a custom checkbox such as "- [x] Tests pass locally" does not match.
+
+# Area of the change
+sdk: '/^\s*[-*]\s*\[[xX]\]\s*PTI SDK(?:\s+-|\s*$)/m'
+unitrace: '/^\s*[-*]\s*\[[xX]\]\s*Unitrace(?:\s+-|\s*$)/m'
+tools: '/^\s*[-*]\s*\[[xX]\]\s*Other Tool\(s\)(?:\s+-|\s*$)/m'
+infra: '/^\s*[-*]\s*\[[xX]\]\s*Infrastructure(?:\s+-|\s*$)/m'
+
+# Type(s) of change
+bug: '/^\s*[-*]\s*\[[xX]\]\s*Bug fix(?:\s+-|\s*$)/m'
+enhancement: '/^\s*[-*]\s*\[[xX]\]\s*New feature(?:\s+-|\s*$)/m'
+performance: '/^\s*[-*]\s*\[[xX]\]\s*Performance improvement(?:\s+-|\s*$)/m'
+refactoring: '/^\s*[-*]\s*\[[xX]\]\s*Code refactoring or clean up(?:\s+-|\s*$)/m'
+tests: '/^\s*[-*]\s*\[[xX]\]\s*Tests(?:\s+-|\s*$)/m'
+samples: '/^\s*[-*]\s*\[[xX]\]\s*Samples(?:\s+-|\s*$)/m'
+docs: '/^\s*[-*]\s*\[[xX]\]\s*Documentation(?:\s+-|\s*$)/m'

@@ -1,0 +1,90 @@
+---
+
+# Sets PR labels from the checked items of the PR template:
+# "Area of the change" and "Type(s) of change" (.github/pull_request_template.md).
+# The rules (one regex for each label) are in .github/pr-template-labels.yml.
+#
+# pull_request_target: GitHub takes this workflow and the rules from the base
+# branch, not from the PR, so a PR cannot change the code that gets the token.
+# The job does not check out or run PR code.
+#
+# Each run reads the current PR description and labels through the API, so a
+# cancelled or skipped run does no harm: the next run applies the current state.
+#
+# The job runs only for a PR description that contains the template. Without the
+# template, sync-labels would remove labels that people added by hand.
+
+name: PR Labels from Template
+
+on:
+  pull_request_target:
+    branches: [ "master", "release/**" ]
+    types: [ opened, reopened, edited, ready_for_review ]
+  # Label one existing PR by hand (for example after a change of the rules)
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: 'Number of the PR to label'
+        required: true
+        type: number
+
+permissions:
+  contents: read         # read the rules file through the API
+  issues: read           # read the PR as an issue (body and labels)
+  pull-requests: write   # add and remove labels of the PR
+
+jobs:
+  set-labels:
+    name: Set labels from PR template
+    # Skip before the job starts (no runner, no concurrency group):
+    # - a PR description without the template;
+    # - an edit that did not change the description (title or base only).
+    # A manual run checks its PR in the first step.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.pull_request.body, 'Type(s) of change') &&
+       (github.event.action != 'edited' || github.event.changes.body != null))
+    runs-on: ${{ contains(github.repository, 'pti-gpu') && 'ubuntu-latest' || vars.DIND_ARC_RUNNER_GITHUB }}
+    timeout-minutes: 5
+    concurrency:
+      group: pr-labels-${{ github.event.pull_request.number || inputs.pr-number }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Check the PR number of a manual run
+        id: check
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+        with:
+          script: |
+            const number = Number(process.env.PR_NUMBER);
+            let pr;
+            try {
+              ({ data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: number,
+              }));
+            } catch (error) {
+              // An issue number, or no such number: stop before any label changes
+              core.setFailed(`#${number} is not a pull request in this repository (${error.message})`);
+              return;
+            }
+            if (!(pr.body || '').includes('Type(s) of change')) {
+              core.notice(`PR #${number} does not use the PR template: labels not changed`);
+              core.setOutput('use-template', 'false');
+              return;
+            }
+            core.setOutput('use-template', 'true');
+
+      - name: Set labels
+        if: github.event_name != 'workflow_dispatch' || steps.check.outputs.use-template == 'true'
+        uses: github/issue-labeler@ccca1e16fcb66762200e616fc29b57b940c1cb67  # v3.5
+        with:
+          configuration-path: .github/pr-template-labels.yml
+          enable-versioned-regex: 0
+          include-title: 0
+          sync-labels: 1
+          issue-number: ${{ github.event.pull_request.number || inputs.pr-number }}
