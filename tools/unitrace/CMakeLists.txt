@@ -242,18 +242,22 @@ if (BUILD_WITH_PERFETTO)
   target_include_directories(unitrace_perfetto_proto SYSTEM PRIVATE
     "${PROTOBUF_INCLUDE}" "${PERFETTO_GEN_DIR}")
   set_target_properties(unitrace_perfetto_proto PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  # protobuf::libprotobuf carries the Abseil and utf8_range libraries (and their
+  # include directories / definitions) the generated code needs.
+  target_link_libraries(unitrace_perfetto_proto PUBLIC ${PROTOBUF_TARGET})
 
   # unitrace_tool sources include perfetto_trace.pb.h (via perfettologger.h).
   target_include_directories(unitrace_tool SYSTEM PRIVATE
     "${PROTOBUF_INCLUDE}" "${PERFETTO_GEN_DIR}")
-  target_link_libraries(unitrace_tool unitrace_perfetto_proto ${PROTOBUF_LIB})
-  # Keep the static protobuf's symbols internal: LD_PRELOADed unitrace_tool.so
-  # would otherwise interpose on a target's own protobuf (e.g. PyTorch) and crash
-  # it. --exclude-libs takes the archive basename, not a path.
-  if (UNIX AND NOT APPLE)
-    get_filename_component(_protobuf_lib_name "${PROTOBUF_LIB}" NAME)
+  target_link_libraries(unitrace_tool unitrace_perfetto_proto)
+  # Keep the static protobuf/Abseil symbols internal: LD_PRELOADed
+  # unitrace_tool.so would otherwise interpose on a target's own protobuf or
+  # Abseil (e.g. PyTorch) and crash it. --exclude-libs takes archive basenames;
+  # ':' separates them (',' would be split into separate linker args by LINKER:).
+  if (UNIX AND NOT APPLE AND PROTOBUF_ARCHIVES)
+    string(REPLACE ";" ":" _protobuf_archives "${PROTOBUF_ARCHIVES}")
     target_link_options(unitrace_tool PRIVATE
-      "LINKER:--exclude-libs,${_protobuf_lib_name}")
+      "LINKER:--exclude-libs=${_protobuf_archives}")
   endif()
 endif()
 
@@ -268,7 +272,8 @@ UnitraceGetComputeRuntimeHeaders(unitrace_tool)
 
 # v1.32.0 is the first release with the stable graph API (zeGraphCreateExt and
 # friends), which SYCL uses instead of the Exp one.
-set (LEVEL_ZERO_COMMIT_ID "v1.32.0")
+# Pinned by commit (immutable), not by the mutable tag: v1.32.0.
+set (LEVEL_ZERO_COMMIT_ID "d3b3efbdaa27a0aef9a9812cc8fa4260557c1e7c")
 UnitraceGetLevelZeroHeaders(unitrace_tool ${LEVEL_ZERO_COMMIT_ID})
 
 # Add IGA support for kernel disassembly.
@@ -475,7 +480,7 @@ if (BUILD_WITH_MPI)
 endif()
 
 # License notices for the third-party code built into unitrace_tool (Perfetto
-# trace protos, protobuf, ITT API, and the Level Zero, compute-runtime, IGA and
+# trace protos, protobuf, Abseil, ITT API, and the Level Zero, compute-runtime, IGA and
 # OpenCL API headers it compiles against): unitrace's own third-party-programs.txt (the
 # PTI SDK ships the repository-root one) and the full license texts with their
 # version records.

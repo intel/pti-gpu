@@ -15,8 +15,11 @@
 # into its target:
 #   PERFETTO_PROTO_SRCS   - generated .pb.cc to add to the target's sources
 #   PERFETTO_GEN_DIR      - dir of the generated .pb.{h,cc}
-#   PROTOBUF_INCLUDE      - libprotobuf headers
-#   PROTOBUF_LIB          - the static libprotobuf to link
+#   PROTOBUF_INCLUDE      - libprotobuf (and Abseil) headers
+#   PROTOBUF_TARGET       - imported target to link (protobuf::libprotobuf; brings
+#                           Abseil and utf8_range along)
+#   PROTOBUF_ARCHIVES     - basenames of all static archives in the protobuf
+#                           install, for --exclude-libs
 
 # Tags / pinned hash live next to this file in third_party/perfetto/VERSION.
 set(PERFETTO_TAG "v56.1" CACHE STRING "google/perfetto tag for perfetto_trace.proto")
@@ -24,7 +27,21 @@ set(PERFETTO_SRC_SHA256 "e7b94164193323695a81013ee82e1678bf434fc9fbb79f03b50fe10
     CACHE STRING "sha256 of the google/perfetto source tarball at PERFETTO_TAG")
 set(PERFETTO_PROTO_SHA256 "69515f6fa6c0073de20f08c7ddee1b54befa788847af956ad5f74d113340f4c3"
     CACHE STRING "Expected sha256 of perfetto_trace.proto")
-set(PROTOBUF_TAG "v3.21.12" CACHE STRING "protobuf tag to build from source")
+# protobuf and the Abseil it requires (v22+): the pair Perfetto itself builds with
+# at PERFETTO_TAG (tools/install-build-deps). Pins: third_party/protobuf/VERSION,
+# third_party/abseil/VERSION.
+set(PROTOBUF_TAG "v31.1" CACHE STRING "protobuf tag to build from source")
+set(PROTOBUF_COMMIT "74211c0dfc2777318ab53c2cd2c317a2ef9012de"
+    CACHE STRING "Commit PROTOBUF_TAG must resolve to")
+set(ABSEIL_TAG "20250512.1" CACHE STRING "Abseil tag protobuf is built against")
+set(ABSEIL_COMMIT "76bb24329e8bf5f39704eb10d21b9a80befa7c81"
+    CACHE STRING "Commit ABSEIL_TAG must resolve to")
+# A build directory configured before the upgrade keeps the old cached default
+# tag, which would not match PROTOBUF_COMMIT (and degrade to JSON-only). Move it
+# to the current pin; any other explicit tag is left as given.
+if (PROTOBUF_TAG STREQUAL "v3.21.12")
+  set(PROTOBUF_TAG "v31.1" CACHE STRING "protobuf tag to build from source" FORCE)
+endif()
 
 function(SetupPerfetto)
   # 1. Fetch the trace proto, pinned by sha256 (cached; re-download skipped on match).
@@ -42,13 +59,16 @@ function(SetupPerfetto)
     return()
   endif()
 
-  # 2. Build protoc + libprotobuf from source (skips if already built). Forward
-  #    our generator and build type so the sub-build matches the parent (keeps
-  #    Ninja and the same MSVC runtime on Windows).
+  # 2. Build Abseil, then protoc + libprotobuf, from source (skips if already
+  #    built from the same pins). Forward our generator and build type so the
+  #    sub-builds match the parent (keeps Ninja and the same MSVC runtime on
+  #    Windows).
   execute_process(
     COMMAND "${Python_EXECUTABLE}" ${PROJECT_SOURCE_DIR}/scripts/get_protobuf.py
             ${PROJECT_BINARY_DIR} ${PROTOBUF_TAG} "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}"
             "${CMAKE_BUILD_TYPE}"
+            --protobuf-commit ${PROTOBUF_COMMIT}
+            --abseil-tag ${ABSEIL_TAG} --abseil-commit ${ABSEIL_COMMIT}
     RESULT_VARIABLE build_result)
   if (NOT build_result EQUAL 0)
     message(WARNING "Failed to build protobuf from source; building JSON-only.")
@@ -56,18 +76,24 @@ function(SetupPerfetto)
     return()
   endif()
 
-  # 3. Locate the from-source install
+  # 3. Locate the from-source install. protobuf's CMake package (which finds the
+  #    Abseil package in the same prefix) provides protobuf::libprotobuf with its
+  #    Abseil and utf8_range dependencies; never a system install.
   set(install "${PROJECT_BINARY_DIR}/protobuf-install")
   set(protoc "${install}/bin/protoc${CMAKE_EXECUTABLE_SUFFIX}")
-  set(lib "${install}/lib/libprotobuf${CMAKE_STATIC_LIBRARY_SUFFIX}")
-  if (NOT EXISTS "${lib}")
-    set(lib "${install}/lib64/libprotobuf${CMAKE_STATIC_LIBRARY_SUFFIX}")  # some distros install to lib64
-  endif()
-  if (NOT EXISTS "${protoc}" OR NOT EXISTS "${lib}")
-    message(WARNING "protobuf install incomplete (protoc or libprotobuf missing); building JSON-only.")
+  set(CMAKE_PREFIX_PATH "${install}")
+  find_package(protobuf CONFIG QUIET NO_DEFAULT_PATH PATHS "${install}")
+  if (NOT EXISTS "${protoc}" OR NOT TARGET protobuf::libprotobuf)
+    message(WARNING "protobuf install incomplete (protoc or the protobuf CMake package missing); building JSON-only.")
     set(BUILD_WITH_PERFETTO OFF PARENT_SCOPE)
     return()
   endif()
+  file(GLOB archives "${install}/lib*/*${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  set(archive_names "")
+  foreach(a IN LISTS archives)
+    get_filename_component(n "${a}" NAME)
+    list(APPEND archive_names "${n}")
+  endforeach()
 
   # 4. Generate C++ from the trace schema, into its own dir so it can be a
   #    SYSTEM include (silences protobuf's generated-code warnings) without
@@ -159,7 +185,7 @@ function(SetupPerfetto)
           OUTPUT ${_chunk_out}
           COMMAND "${protoc}" --proto_path=. --cpp_out=${gen_dir} ${_chunk_rel}
           WORKING_DIRECTORY "${src_root}"
-          DEPENDS ${_chunk_dep} "${proto}"
+          DEPENDS ${_chunk_dep} "${proto}" "${protoc}"
           COMMENT "Generating perfetto trace protobuf sources (${_i}/${_n})")
         math(EXPR _i "${_i} + ${_len}")
       endwhile()
@@ -185,7 +211,7 @@ function(SetupPerfetto)
       OUTPUT "${srcs}" "${gen_dir}/perfetto_trace.pb.h"
       COMMAND "${protoc}" --proto_path=${PROJECT_BINARY_DIR}/perfetto
               --cpp_out=${gen_dir} ${proto}
-      DEPENDS "${proto}")
+      DEPENDS "${proto}" "${protoc}")
   endif()
 
   # Silence warnings, and hide visibility: the .pb.cc's protobuf template symbols
@@ -201,5 +227,6 @@ function(SetupPerfetto)
   set(PERFETTO_PROTO_SRCS ${srcs} PARENT_SCOPE)
   set(PERFETTO_GEN_DIR "${gen_dir}" PARENT_SCOPE)
   set(PROTOBUF_INCLUDE "${install}/include" PARENT_SCOPE)
-  set(PROTOBUF_LIB "${lib}" PARENT_SCOPE)
+  set(PROTOBUF_TARGET protobuf::libprotobuf PARENT_SCOPE)
+  set(PROTOBUF_ARCHIVES "${archive_names}" PARENT_SCOPE)
 endfunction()

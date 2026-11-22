@@ -119,7 +119,12 @@ def _import_perfetto_trace_pb2():
   gen_dir = os.path.join(_THIS_DIR, "_perfetto_pb2")
   module = os.path.join(gen_dir, "perfetto_trace_pb2.py")
 
-  if not os.path.exists(module):
+  # Regenerate when the proto or protoc changed (e.g. a protobuf upgrade), so
+  # bindings from an older protoc are not reused.
+  stale = not os.path.exists(module) or any(
+      os.path.exists(f) and os.path.getmtime(f) > os.path.getmtime(module)
+      for f in (proto, protoc))
+  if stale:
     if not os.path.exists(proto):
       print("[ERROR] perfetto_trace.proto not found at {} (build unitrace with "
             "BUILD_WITH_PERFETTO=ON, or set UNITRACE_PERFETTO_PROTO).".format(proto))

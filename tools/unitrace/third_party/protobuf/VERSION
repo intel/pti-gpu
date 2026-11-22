@@ -1,17 +1,30 @@
 Protocol Buffers (protobuf) - built from source at build time from public upstream.
 
-Component:   protobuf (libprotobuf, protoc)
+Component:   protobuf (libprotobuf, protoc; utf8_range)
 Upstream:    https://github.com/protocolbuffers/protobuf
-Version:     pinned by PROTOBUF_TAG in tools/unitrace/cmake/Perfetto.cmake, the
-             single source of truth (not repeated here)
+Tag:         v31.1
+Commit:      74211c0dfc2777318ab53c2cd2c317a2ef9012de
 License:     BSD-3-Clause (see ./LICENSE)
+Depends on:  Abseil (third_party/abseil/VERSION)
+Bundles:     utf8_range, MIT license (third_party/utf8_range/VERSION)
 
-How it is used: scripts/get_protobuf.py clones PROTOBUF_TAG (shallow) and builds
-protobuf as static, position-independent libraries into
-<build>/protobuf-install. libprotobuf is linked statically into unitrace_tool
-with hidden symbols; protoc is a build-time tool only and is not shipped. Never
-taken from a system install.
+Why this version: it is the protobuf that Perfetto builds with at the pinned
+Perfetto tag (third_party/perfetto/VERSION, tools/install-build-deps in the
+Perfetto repo: protobuf v31.1 + Abseil 20250512.1). The generated trace classes
+and the runtime come from the combination Perfetto builds and tests with.
 
-To bump: update PROTOBUF_TAG in tools/unitrace/cmake/Perfetto.cmake, refresh
-LICENSE from upstream at the new tag, and update
-tools/unitrace/third-party-programs.txt if the license changed.
+How it is used: scripts/get_protobuf.py clones the tag (shallow), checks that
+it resolves to the commit above, builds Abseil and then protobuf as static,
+position-independent libraries into <build>/protobuf-install, and stamps the
+install with the pins, so a pin change rebuilds. libprotobuf (with Abseil and
+utf8_range) is linked statically into unitrace_tool with hidden symbols; protoc
+is a build-time tool only and is not shipped. Never taken from a system install.
+
+To bump (keep in sync with Perfetto's tools/install-build-deps at PERFETTO_TAG):
+  1. Read the protobuf and Abseil tags/commits from Perfetto's
+     tools/install-build-deps at the Perfetto tag in use.
+  2. Update PROTOBUF_TAG, PROTOBUF_COMMIT, ABSEIL_TAG, ABSEIL_COMMIT in
+     cmake/Perfetto.cmake.
+  3. Update Tag/Commit here and in third_party/abseil/VERSION; refresh both
+     LICENSE files from upstream at the new commits.
+  4. Update third-party-programs.txt if a license changed.

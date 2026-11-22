@@ -22,7 +22,18 @@
 #include <vector>
 
 #include "utils/unilogger.h"
+// protobuf/Abseil and the generated trace classes stay internal to
+// unitrace_tool: template instances created here (e.g.
+// google::protobuf::Arena::DefaultConstruct<perfetto::protos::...>) must not be
+// exported, or the LD_PRELOADed tool could interpose on a target's own protobuf.
+// The generated .pb.cc are compiled with -fvisibility=hidden as well.
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
 #include "perfetto_trace.pb.h"
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 
 namespace perfetto_emit {
 

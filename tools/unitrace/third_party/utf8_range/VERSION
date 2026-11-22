@@ -1,0 +1,14 @@
+utf8_range - UTF-8 validation library, bundled in the protobuf source tree.
+
+Component:   utf8_range (libutf8_range, libutf8_validity)
+Upstream:    https://github.com/protocolbuffers/protobuf (third_party/utf8_range)
+Version:     as bundled with protobuf v31.1
+             (commit 74211c0dfc2777318ab53c2cd2c317a2ef9012de)
+License:     MIT (see ./LICENSE) - differs from protobuf's BSD-3-Clause
+
+How it is used: built and installed together with protobuf by
+scripts/get_protobuf.py; libprotobuf depends on it for UTF-8 validation, so it
+is linked statically into unitrace_tool with hidden symbols.
+
+To bump: follows protobuf (third_party/protobuf/VERSION); refresh LICENSE from
+third_party/utf8_range/LICENSE in the protobuf tree at the new commit.

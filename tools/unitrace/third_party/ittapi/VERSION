@@ -2,16 +2,15 @@ ITT API (ittapi) - built from source at build time from public upstream.
 
 Component:   ittapi (ittnotify static library and headers)
 Upstream:    https://github.com/intel/ittapi
-Version:     pinned by ITT_HASH in tools/unitrace/CMakeLists.txt, the single
-             source of truth (not repeated here)
+Tag:         v3.25.1
+Commit:      6ddf03848b46f78a8d2cbe596cbe1b5e2602005c
 License:     BSD-3-Clause OR GPL-2.0-only (dual); used under BSD-3-Clause
              (see ./LICENSE)
 
-How it is used: scripts/get_itt.py clones ittapi at ITT_HASH and builds
-libittnotify. unitrace_tool uses the ittapi headers to collect ITT task/frame
-annotations (BUILD_WITH_ITT); unitrace_mpi links libittnotify statically when
-BUILD_WITH_MPI is enabled.
+How it is used: scripts/get_itt.py clones ittapi at the commit above (ITT_HASH
+in CMakeLists.txt) and builds libittnotify; unitrace_tool links
+it statically to collect ITT task/frame annotations (BUILD_WITH_ITT).
 
-To bump: update ITT_HASH in tools/unitrace/CMakeLists.txt, refresh LICENSE from
-upstream (LICENSES/BSD-3-Clause.txt) at the new commit, and update
-tools/unitrace/third-party-programs.txt if the license changed.
+To bump: update ITT_HASH in CMakeLists.txt, Tag/Commit here,
+refresh LICENSE from upstream (LICENSES/BSD-3-Clause.txt) at the new commit, and
+update third-party-programs.txt if the license changed.

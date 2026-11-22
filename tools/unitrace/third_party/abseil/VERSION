@@ -1,0 +1,18 @@
+Abseil C++ (abseil-cpp) - built from source at build time from public upstream.
+
+Component:   abseil-cpp
+Upstream:    https://github.com/abseil/abseil-cpp
+Tag:         20250512.1
+Commit:      76bb24329e8bf5f39704eb10d21b9a80befa7c81
+License:     Apache-2.0 (see ./LICENSE; no NOTICE file upstream)
+
+Why: protobuf v22 and later depend on Abseil. It is built only as protobuf's
+dependency (unitrace code does not use it directly), at the version Perfetto
+pins next to its protobuf (see third_party/protobuf/VERSION).
+
+How it is used: scripts/get_protobuf.py clones the tag (shallow), checks that
+it resolves to the commit above and builds it as static, position-independent
+libraries into <build>/protobuf-install before protobuf. The libraries are
+linked statically into unitrace_tool with hidden symbols.
+
+To bump: see third_party/protobuf/VERSION.
