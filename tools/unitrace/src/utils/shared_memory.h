@@ -32,7 +32,7 @@
 // shared host get separate control channels. Without it all users collide on
 // one global name: concurrently, one user's --start/--stop reaches the other's
 // run; and a segment left behind by another user's crashed launcher is fatal,
-// because /dev/shm is sticky and only the owner can unlink it (UNITRACEI-127).
+// because /dev/shm is sticky and only the owner can unlink it.
 // A stale segment from the SAME user is recreated by Create(force_recreate).
 inline const std::string& GetShmUserTag() {
     static const std::string tag = [] {

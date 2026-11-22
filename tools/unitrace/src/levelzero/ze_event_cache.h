@@ -165,7 +165,7 @@ class ZeEventCache {
     auto result = event_map_.find(info->second.first);
     UNITRACE_ASSERT(result != event_map_.end());
     if (result != event_map_.end()) {
-      // Workaround to cover L0 bug related to V2 adaptor. Tracking ID: https://github.com/intel-innersource/applications.analyzers.profilingtoolsinterfaces.sdk/issues/700
+      // Workaround for a Level Zero bug in the V2 adapter.
       // Idea is to create new event from same event pool at same index. Destroy the old event and update the map.
 
       // Find event pool and index where old event was create

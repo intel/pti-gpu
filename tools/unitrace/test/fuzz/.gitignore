@@ -4,6 +4,6 @@ results/
 crash-*
 oom-*
 timeout-*
-# SDL505 evidence and findings register: uploaded to SDL, not committed
+# Evidence report and findings register: not committed
 evidence/
 findings.json

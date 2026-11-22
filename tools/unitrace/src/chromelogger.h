@@ -745,8 +745,8 @@ inline void PerfettoEmitHostEvent(HostEventRecord& rec, uint32_t pid, uint32_t t
   // ride as flow_ids on the EVENT_COMPLETE that follows, and the kernel carries
   // the same id -> Perfetto draws submit -> kernel. D2H (sink) ids are dropped:
   // the host wait begins before the device work it waits on, so a shared flow_id
-  // would render backwards (wait -> kernel). The fix is GpuCorrelation (see
-  // UNITRACEI-107); until then the submit -> kernel arrow shows the association.
+  // would render backwards (wait -> kernel). The fix is GpuCorrelation; until
+  // then the submit -> kernel arrow shows the association.
   if (rec.type_ == EVENT_FLOW_SOURCE || rec.type_ == EVENT_FLOW_SINK) {
     if (rec.type_ == EVENT_FLOW_SOURCE) {
       pending.source.push_back(rec.id_);

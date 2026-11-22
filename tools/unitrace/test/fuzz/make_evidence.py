@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: MIT
 # ==============================================================
 #
-# Builds the SDL505 evidence report from the outputs of run_fuzz.sh,
+# Builds the fuzzing report from the outputs of run_fuzz.sh,
 # coverage_report.sh and the fuzz tests of test_unitrace.py, and from
 # findings.json.
 #
 # Usage: python3 make_evidence.py [--campaign NAME=DIR]... [--coverage DIR]
 #                                 [--regression FILE] [--out DIR] [--notes JSON]
-# Writes <out>/SDL505_fuzzing_report.json, .txt and .html (text only, no images).
+# Writes <out>/fuzzing_report.json, .txt and .html (text only, no images).
 
 import argparse
 import datetime
@@ -323,7 +323,7 @@ def text_report(r):
     """
     L = []
     w = L.append
-    w("SDL505 - Perform Fuzz Testing: Evidence Report")
+    w("unitrace Fuzz Testing Report")
     w("=" * 78)
     w(f"Project:   {r['project']}")
     w(f"Task:      {r['task']}")
@@ -446,19 +446,19 @@ def html_report(r, text):
     r: the report dict (unused). text: the text from text_report.
     Returns an HTML document with the HTML-escaped text in a <pre> block.
     """
-    return ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>SDL505 Fuzzing Evidence - unitrace"
+    return ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>unitrace Fuzz Testing Report"
             "</title></head><body><pre>\n" + html.escape(text) + "</pre></body></html>\n")
 
 
 def main():
-    """Build the SDL505 fuzzing evidence report.
+    """Build the fuzzing report.
 
     Options: --campaign NAME=DIR (repeatable; default main=results/campaign),
     --coverage, --regression, --out, --notes (JSON of campaign descriptions).
     Reads findings.json, the campaigns, coverage_summary.json, the regression
     output and product_binary_verification.txt (missing optional files become
     None or "not run"), copies the logs (package_logs) and writes
-    SDL505_fuzzing_report.json, .txt and .html to --out, printing the text.
+    fuzzing_report.json, .txt and .html to --out, printing the text.
     """
     ap = argparse.ArgumentParser()
     ap.add_argument("--campaign", action="append", default=None,
@@ -495,7 +495,7 @@ def main():
         "campaigns": runs,
         "hangs_and_crashes": artifact_summary(runs),
         "coverage": json.load(open(cov_path)) if os.path.isfile(cov_path) else None,
-        "coverage_target": "SDL505 aspirational target 30% code coverage",
+        "coverage_target": "Target: 30% code coverage",
         "coverage_scope": ("Scope: the files the harnesses reach (listed below), not the whole of unitrace; the collectors and tracing callbacks that only pass runtime values through are out of scope (section 1)."),
         "severity_scale": findings["severity_scale"],
         "findings": findings["findings"],
@@ -514,7 +514,7 @@ def main():
     }
     os.makedirs(args.out, exist_ok=True)
     package_logs([c.split("=", 1) for c in campaigns], args.out)
-    base = os.path.join(args.out, "SDL505_fuzzing_report")
+    base = os.path.join(args.out, "fuzzing_report")
     json.dump(report, open(base + ".json", "w"), indent=2)
     text = text_report(report)
     open(base + ".txt", "w").write(text)

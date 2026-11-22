@@ -296,7 +296,7 @@ scenario = --chrome-kernel-logging
 
 # Ctrl-C (SIGINT to the whole job) or `kill` (SIGTERM to unitrace) during a long
 # -k run: unitrace must handle it on the main thread, stop the metric profiler
-# and write the metric files, without hanging or aborting (UNITRACEI-103). The
+# and write the metric files, without hanging or aborting. The
 # workload runs far longer than --signal-after; the signal ends the run.
 [ze_gemm_metric_sigint]
 platform = Linux

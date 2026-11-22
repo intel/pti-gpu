@@ -1,9 +1,8 @@
-# Fuzz Testing for Unitrace (SDL505)
+# Fuzz Testing for unitrace
 
-Fuzz harnesses and campaign scripts for SDL task SDL505 - Perform Fuzz Testing
-(UNITRACEI-135). The evidence report and the findings register are not committed:
-`make_evidence.py` writes them to `evidence/`, and `tar -czf SDL505_evidence.tar.gz
-evidence` packs them for the SDL upload.
+Fuzz harnesses and campaign scripts. The evidence report and the findings register
+are not committed: `make_evidence.py` writes them to `evidence/`, and
+`tar -czf fuzzing_evidence.tar.gz evidence` packs them.
 
 ## What is fuzzed
 

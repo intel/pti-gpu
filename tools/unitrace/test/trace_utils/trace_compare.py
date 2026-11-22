@@ -286,7 +286,7 @@ def fingerprint_protobuf(path):
 # begin-timestamp (earlier = source), so a correct H2D flow has its EARLIEST slice
 # be the host submit (arrow host->device) and touches >= 2 slices (else no arrow).
 # D2H (kernel->wait) flows are intentionally not emitted (they would render
-# backwards; see UNITRACEI-107), so terminating_flow_ids must be absent.
+# backwards), so terminating_flow_ids must be absent.
 # Returns (n_flows, errors).
 def validate_protobuf_flows(path):
   pb = _import_perfetto_trace_pb2()

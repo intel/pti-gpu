@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MIT
 # ==============================================================
 #
-# Fuzz targets for unitrace (SDL505 — Perform Fuzz Testing)
+# Fuzz targets for unitrace
 #
 # The targets include the unitrace sources the parsers live in (ze_collector.h,
 # ze_metrics.h, utils_ze.h, utils_host.h, chromelogger.h, unitrace.cc), so they build as part of

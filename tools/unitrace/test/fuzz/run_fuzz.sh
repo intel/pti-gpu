@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: MIT
 # ==============================================================
 #
-# Runs fuzzing campaigns for unitrace (SDL505).
+# Runs fuzzing campaigns for unitrace.
 #
 # Usage:
 #   ./run_fuzz.sh [-t seconds] [-s seed] [-o out_dir] [-b build_dir] [-m mb]
