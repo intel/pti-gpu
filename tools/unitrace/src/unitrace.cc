@@ -38,6 +38,15 @@
 #endif /* !defined(_WIN32) && (defined(__gnu_linux__) || defined(__unix__)) */
 
 #include <atomic>
+
+#ifdef _WIN32
+// Random folder name (BCryptGenRandom) and owner-only DACL (see CreatePrivateTempDir).
+#include <windows.h>
+#include <bcrypt.h>
+#include <sddl.h>
+#include <vector>
+#endif /* _WIN32 */
+
 #include <csignal>
 #include <stdlib.h>
 #include "ze_metrics.h"
@@ -811,6 +820,126 @@ static void TerminateProcess(pid_t pid) {
 }
 #endif /* _WIN32 */
 
+#ifdef _WIN32
+// Build SECURITY_ATTRIBUTES giving full access to the current user (plus SYSTEM and
+// Administrators). Windows counterpart of mkdtemp()'s mode 0700.
+static bool BuildOwnerOnlySecurityAttributes(SECURITY_ATTRIBUTES& sa, PSECURITY_DESCRIPTOR& sd) {
+  sd = nullptr;
+
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    return false;
+  }
+
+  DWORD size = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  if (size == 0) {
+    CloseHandle(token);
+    return false;
+  }
+
+  std::vector<unsigned char> buffer(size);
+  if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+    CloseHandle(token);
+    return false;
+  }
+  CloseHandle(token);
+
+  LPSTR sid_string = nullptr;
+  if (!ConvertSidToStringSidA(reinterpret_cast<PTOKEN_USER>(buffer.data())->User.Sid, &sid_string)) {
+    return false;
+  }
+
+  // D:P                 -- protected DACL, do not inherit ACEs from the parent
+  // (A;OICI;FA;;;SY/BA) -- full access for SYSTEM and Administrators, like the
+  //                        user's own Temp folder, so cleanup tools still work
+  // (A;OICI;FA;;;<sid>) -- allow full access to this user, inherited by children
+  std::string sddl = std::string("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;") +
+                     sid_string + ")";
+  LocalFree(sid_string);
+
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl.c_str(), SDDL_REVISION_1, &sd,
+                                                            nullptr)) {
+    return false;
+  }
+
+  sa.nLength = sizeof(sa);
+  sa.lpSecurityDescriptor = sd;
+  sa.bInheritHandle = FALSE;
+  return true;
+}
+
+// True if the volume enforces ACLs (FILE_PERSISTENT_ACLS). FAT/exFAT do not.
+static bool VolumeSupportsAcls(const char *path) {
+  char root[MAX_PATH];
+  if (!GetVolumePathNameA(path, root, static_cast<DWORD>(sizeof(root)))) {
+    return false;
+  }
+  DWORD flags = 0;
+  if (!GetVolumeInformationA(root, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0)) {
+    return false;
+  }
+  return (flags & FILE_PERSISTENT_ACLS) != 0;
+}
+
+// Windows analogue of mkdtemp(): a private temp directory with a random name and
+// an owner-only DACL. The name must not be predictable (e.g. the PID), or the
+// profiled app could pre-create or redirect it. Returns a malloc'd path that
+// TearDown() frees.
+static char *CreatePrivateTempDir(const char *tpath) {
+  // No ACLs here (e.g. FAT/exFAT). The random name still stops the child from
+  // guessing the path, so warn and continue, like mkdtemp() on Linux.
+  if (!VolumeSupportsAcls(tpath)) {
+    std::cerr << "[WARNING] " << tpath
+              << " does not support file permissions (e.g. FAT/exFAT); "
+                 "the temporary data folder will not be private." << std::endl;
+  }
+
+  SECURITY_ATTRIBUTES sa;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  if (!BuildOwnerOnlySecurityAttributes(sa, sd)) {
+    std::cerr << "[ERROR] Failed to build security descriptor for temporary data folder."
+              << std::endl;
+    return nullptr;
+  }
+
+  char *result = nullptr;
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    unsigned char rnd[12];    // 96 bits of entropy
+    if (BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+      std::cerr << "[ERROR] Failed to generate a random name for the temporary data folder."
+                << std::endl;
+      break;
+    }
+
+    char suffix[2 * sizeof(rnd) + 1];
+    for (size_t i = 0; i < sizeof(rnd); ++i) {
+      snprintf(suffix + 2 * i, 3, "%02x", rnd[i]);
+    }
+
+    std::string candidate = std::string(tpath) + "\\.data." + suffix;
+
+    // Fails if the directory already exists, so a pre-created one is never adopted.
+    if (CreateDirectoryA(candidate.c_str(), &sa)) {
+      // TearDown() free()s this.
+      result = _strdup(candidate.c_str());
+      UniMemory::ExitIfOutOfMemory(result);
+      break;
+    }
+
+    if (GetLastError() != ERROR_ALREADY_EXISTS) {
+      break;    // a real error, not a name collision
+    }
+    // Name already exists; try another.
+  }
+
+  if (sd != nullptr) {
+    LocalFree(sd);
+  }
+  return result;
+}
+#endif /* _WIN32 */
+
 static char *data_dir = nullptr;
 
 void TearDown() {
@@ -1579,13 +1708,10 @@ int main(int argc, char *argv[]) {
     }
 
     // set data_dir for cleaning up
-    data_dir = (char *)malloc(strlen(tpath) + sizeof("\\.data.") + 32);	// enough for the data_dir
-    UniMemory::ExitIfOutOfMemory(data_dir);
-    sprintf(data_dir, "%s\\.data.%d", tpath, utils::GetPid());
-    auto status = CreateDirectoryA(LPCSTR(data_dir), nullptr);
-    if (status == false) {
+    // Random name (not the PID, which the profiled app can guess), owner-only DACL.
+    data_dir = CreatePrivateTempDir(tpath);
+    if (data_dir == nullptr) {
       std::cerr << "[ERROR] Failed to create temporary data folder." << std::endl;
-      free(data_dir);
       exit(-1);
     }
 

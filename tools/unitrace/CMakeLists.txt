@@ -393,6 +393,11 @@ if(UNIX)
   # unitrace_tool needs it for the Level Zero loader regardless (ze_loader.h).
   target_link_libraries(unitrace pthread ${CMAKE_DL_LIBS} rt)
   target_link_libraries(unitrace_tool ${CMAKE_DL_LIBS} rt)
+else()
+  # BCryptGenRandom() for the random private temporary data folder name.
+  # The token/SDDL helpers used for its owner-only DACL live in advapi32,
+  # which MSVC links by default.
+  target_link_libraries(unitrace bcrypt)
 endif()
 
 UnitraceGetLevelZeroHeaders(unitrace ${LEVEL_ZERO_COMMIT_ID})
