@@ -31,7 +31,7 @@ import trace_compare
 _LAUNCHER_URL = "https://raw.githubusercontent.com/google/perfetto/{tag}/tools/traceconv"
 
 # tools/traceconv launcher sha256 per PERFETTO_TAG. To bump: change PERFETTO_TAG in
-# cmake/Perfetto.cmake, fetch that tag's launcher, verify it, add its hash here.
+# cmake/ThirdPartyVersions.cmake, fetch that tag's launcher, verify it, add its hash here.
 LAUNCHER_SHA256 = {
     "v56.1": "6592b882ca8c49b9511124431676df5a49a236b8cd1d0788e009e3bd89cb0922",
 }
@@ -46,18 +46,18 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 # Cache traceconv in the unitrace build tree (next to the protoc/proto the build
 # already produces), so it persists across runs and is co-located with the build.
 _BUILD_DIR = os.path.normpath(os.path.join(_HERE, "..", "..", "build"))
-_PERFETTO_CMAKE = os.path.normpath(os.path.join(_HERE, "..", "..", "cmake", "Perfetto.cmake"))
+_VERSIONS_CMAKE = os.path.normpath(os.path.join(_HERE, "..", "..", "cmake", "ThirdPartyVersions.cmake"))
 
 
-# Read PERFETTO_TAG from cmake/Perfetto.cmake (single source of truth with the proto).
+# Read PERFETTO_TAG from cmake/ThirdPartyVersions.cmake (single source of truth with the proto).
 def perfetto_tag():
   try:
-    text = open(_PERFETTO_CMAKE).read()
+    text = open(_VERSIONS_CMAKE).read()
   except OSError as ex:
-    fail("could not read PERFETTO_TAG from {}: {}".format(_PERFETTO_CMAKE, ex))
+    fail("could not read PERFETTO_TAG from {}: {}".format(_VERSIONS_CMAKE, ex))
   m = re.search(r'set\(PERFETTO_TAG\s+"([^"]+)"', text)
   if not m:
-    fail("PERFETTO_TAG not found in {}".format(_PERFETTO_CMAKE))
+    fail("PERFETTO_TAG not found in {}".format(_VERSIONS_CMAKE))
   return m.group(1)
 
 

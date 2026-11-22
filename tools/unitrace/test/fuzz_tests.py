@@ -122,10 +122,10 @@ def _build_switches(unitrace_build_dir):
 
 def _reuse_header_clones(unitrace_build_dir, build_dir):
     """Clones, from the build under test, the repositories its configure and build
-    fetched from GitHub (headers, ittapi) into the fuzz build, so the fetch scripts
-    find them (build_utils.clone() skips a clone at the pinned commit) and do not go
+    fetched from GitHub (headers, ittapi) into the fuzz build, so the CMake fetch step
+    find them (UnitraceFetchGit skips a clone at the pinned commit) and do not go
     to the network again. A local clone shares the objects and checks out the same
-    commit, but has its own work tree, which get_itt.py builds in. A repository the
+    commit, but has its own work tree, which UnitraceBuildITT builds in. A repository the
     main build does not have (system headers used instead) is fetched as usual.
     """
     parent = test_layout.unitrace_build_dir(unitrace_build_dir)

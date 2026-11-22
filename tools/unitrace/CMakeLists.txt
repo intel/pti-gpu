@@ -10,7 +10,7 @@ project(PTI_Tools_UniTrace C CXX)
 find_package(Python 3.9 COMPONENTS Interpreter REQUIRED)
 
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
-include(HeaderFetch)
+include(HeaderFetch)   # also loads cmake/ThirdPartyVersions.cmake
 
 # Print the configured build type and target bitness. unitrace only supports
 # 64-bit builds, so a 32-bit toolchain fails the configure step.
@@ -102,7 +102,9 @@ macro(FindHeadersPath TARGET L0_GEN_SCRIPT GEN_FILE_NAME custom_target)
     PUBLIC "${L0_GEN_INC_PATH}")
   add_dependencies(${TARGET}
     ${custom_target})
-  add_dependencies(${custom_target} unitrace_level_zero_headers) # created by UnitraceGetLevelZeroHeaders
+  # created by UnitraceGetLevelZeroHeaders and UnitraceGetComputeRuntimeHeaders;
+  # the generators read the extension headers the latter stages
+  add_dependencies(${custom_target} unitrace_level_zero_headers unitrace_compute_runtime_headers)
 endmacro()
 
 # Get Git Commit Hash
@@ -115,18 +117,15 @@ macro(GetGitCommitHash TARGET GET_COMMIT_HASH_SCRIPT COMMIT_HASH_FILE_NAME targe
 endmacro()
 
 if (${BUILD_WITH_ITT})
-  # Download itt source from github repo
-  set(ITT_HASH 6ddf03848b46f78a8d2cbe596cbe1b5e2602005c)
+  if (NOT UNITRACE_FETCH_THIRD_PARTY AND NOT EXISTS "${CMAKE_BINARY_DIR}/ittapi")
+    UnitraceFetchDisabled("ITT sources (ittapi)"
+      "ITT is built from a fetched source tree. Use -DBUILD_WITH_ITT=0 or -DUNITRACE_FETCH_THIRD_PARTY=ON.")
+  endif()
+  # Download itt source from github repo (ITT_HASH: cmake/ThirdPartyVersions.cmake)
   if (CMAKE_INSTALL_PREFIX AND INSTALL_ITT)
     set (ITT_INSTALL_PATH ${CMAKE_INSTALL_PREFIX})
   endif()
-  execute_process(COMMAND "${Python_EXECUTABLE}" ${PROJECT_SOURCE_DIR}/scripts/get_itt.py ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR} ${ITT_HASH} ${ITT_INSTALL_PATH}
-    RESULT_VARIABLE result
-    ERROR_VARIABLE error_msg
-  )
-  if (NOT result EQUAL 0)
-    message(FATAL_ERROR "Error occurred while building ITT component")
-  endif()
+  UnitraceBuildITT(${ITT_HASH} "${ITT_INSTALL_PATH}")
 endif()
 
 # Perfetto protobuf trace output (built from source into the build tree.
@@ -270,10 +269,7 @@ endif()
 # Needed for both OpenCL tracing and the Level Zero driver extension APIs.
 UnitraceGetComputeRuntimeHeaders(unitrace_tool)
 
-# v1.32.0 is the first release with the stable graph API (zeGraphCreateExt and
-# friends), which SYCL uses instead of the Exp one.
-# Pinned by commit (immutable), not by the mutable tag: v1.32.0.
-set (LEVEL_ZERO_COMMIT_ID "d3b3efbdaa27a0aef9a9812cc8fa4260557c1e7c")
+# LEVEL_ZERO_COMMIT_ID: cmake/ThirdPartyVersions.cmake
 UnitraceGetLevelZeroHeaders(unitrace_tool ${LEVEL_ZERO_COMMIT_ID})
 
 # Add IGA support for kernel disassembly.
@@ -285,10 +281,9 @@ UnitraceGetLevelZeroHeaders(unitrace_tool ${LEVEL_ZERO_COMMIT_ID})
 # Linux.
 # Unitrace owns its IGA header fetch (see cmake/HeaderFetch.cmake) so it can pin a
 # revision that defines IGA_XE3P_XPC and shield itself from a stale /usr/include/iga.
-# intel-graphics-compiler revision to fetch IGA API headers from. Pinned to a
-# revision that defines IGA_XE3P_XPC (XE_VER(3,3)) so Xe3P/CRI kernels disassemble.
-# Consumed by the UnitraceGetIGAHeaders(unitrace ...) call further down.
-set (IGA_COMMIT_ID "4ba3c2aaab4f189b143ef288bc3e75eb02ad6f82")
+# The pinned intel-graphics-compiler revision, IGA_COMMIT_ID, is in
+# cmake/ThirdPartyVersions.cmake; it is consumed by the
+# UnitraceGetIGAHeaders(unitrace ...) call further down.
 
 FindHeadersPath(unitrace_tool "${PROJECT_SOURCE_DIR}/scripts/gen_tracing_common_header.py" "common_header.gen" gen_common_header)
 FindHeadersPath(unitrace_tool "${PROJECT_SOURCE_DIR}/scripts/gen_tracing_callbacks.py" "tracing.gen" gen_tracing_header)

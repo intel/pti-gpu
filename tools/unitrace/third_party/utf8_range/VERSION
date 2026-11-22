@@ -7,7 +7,7 @@ Version:     as bundled with protobuf v31.1
 License:     MIT (see ./LICENSE) - differs from protobuf's BSD-3-Clause
 
 How it is used: built and installed together with protobuf by
-scripts/get_protobuf.py; libprotobuf depends on it for UTF-8 validation, so it
+cmake/BuildProtobuf.cmake; libprotobuf depends on it for UTF-8 validation, so it
 is linked statically into unitrace_tool with hidden symbols.
 
 To bump: follows protobuf (third_party/protobuf/VERSION); refresh LICENSE from

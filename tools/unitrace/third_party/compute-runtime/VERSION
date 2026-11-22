@@ -5,14 +5,14 @@ Component:   compute-runtime headers: OpenCL tracing and private extension
              Intel Level Zero extension headers (ze_stypes.h, ze_intel_gpu.h,
              driver_experimental/zex_*.h)
 Upstream:    https://github.com/intel/compute-runtime
-Version:     pinned by the commit in tools/unitrace/scripts/get_compute_runtime_headers.py,
+Version:     pinned by COMPUTE_RUNTIME_COMMIT in cmake/ThirdPartyVersions.cmake,
              the single source of truth (not repeated here)
 License:     MIT (see ./LICENSE)
 
-How it is used: scripts/get_compute_runtime_headers.py clones compute-runtime at
+How it is used: cmake/HeaderFetch.cmake clones compute-runtime at
 the pinned commit and copies the headers into the build tree; unitrace compiles
 against them.
 
-To bump: update the commit in get_compute_runtime_headers.py, refresh LICENSE
+To bump: update the commit in cmake/ThirdPartyVersions.cmake, refresh LICENSE
 from upstream (LICENSE.md) at the new commit, and update
-tools/unitrace/third-party-programs.txt if the license or copyright changed.
+third-party-programs.txt if the license or copyright changed.

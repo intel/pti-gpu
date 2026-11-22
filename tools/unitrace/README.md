@@ -88,6 +88,10 @@ In addition to BUILD_WITH_MPI, one or more of the following settings can also be
 
 All of these settings also accept ON/OFF (case-insensitive).
 
+The build needs the Level Zero, compute-runtime and IGA API headers (and the ITT sources if **BUILD_WITH_ITT** is on). Level Zero, OpenCL and IGA headers installed on the system are used when they are new enough; otherwise the pinned versions are fetched from GitHub at build time. The pinned revisions and the minimum installed versions of all third-party dependencies are listed in one place, [cmake/ThirdPartyVersions.cmake](cmake/ThirdPartyVersions.cmake). The compute-runtime headers are not part of any public package: they are taken from the source tree given by **-DUNITRACE_COMPUTE_RUNTIME_SRC_DIR=<path>**, or fetched if it is not set. To build without network access, pass **-DUNITRACE_FETCH_THIRD_PARTY=OFF** (default is ON): nothing is fetched, and the configuration fails with a message naming whatever is missing. With fetching off, also pass **-DBUILD_WITH_ITT=0**.
+
+For Perfetto output, point the build at existing checkouts instead of fetching: **UNITRACE_PERFETTO_SRC_DIR** (google/perfetto at **PERFETTO_TAG**) and **UNITRACE_PROTOBUF_SRC_DIR** (protobuf at **PROTOBUF_TAG**). Like **UNITRACE_COMPUTE_RUNTIME_SRC_DIR**, each can be passed with **-D** or set as an environment variable. protobuf is built into the build directory, never inside its source tree. An installed protobuf is used if found: `protoc` and the CMake package with a position-independent static `libprotobuf` of the same release (from v22 also static Abseil), at least **UNITRACE_MIN_PROTOBUF_VERSION**; otherwise protobuf is built from source. If Perfetto or protobuf is unavailable with fetching off, the build produces JSON traces only.
+
 Example:
 
 ```

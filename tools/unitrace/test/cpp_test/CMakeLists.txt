@@ -36,8 +36,7 @@ else()
 endif()
 
 # L0 version required
-# Pinned by commit (immutable), not by the mutable tag: v1.32.0.
-set (LEVEL_ZERO_COMMIT_ID "d3b3efbdaa27a0aef9a9812cc8fa4260557c1e7c")
+# LEVEL_ZERO_COMMIT_ID: cmake/ThirdPartyVersions.cmake (loaded by HeaderFetch.cmake)
 
 # Workloads are built here and installed (test_unitrace.py runs
 # cmake --install --prefix <unitrace build>/test) into bin/<workload>/, one

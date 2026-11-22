@@ -51,9 +51,9 @@ def get_l0_api_list(l0_path):
     l0_exp_file.close()
   return l0_func_list, l0_rt_func_list
 
-def get_extension_api_list(l0_path):
+def get_extension_api_list(l0_path, staged_l0_path):
   func_list = []
-  for header_path in find_extension_headers(l0_path):
+  for header_path in find_extension_headers(l0_path, staged_l0_path):
     func_list.extend(get_extension_function_names(header_path))
   return func_list
 
@@ -205,7 +205,7 @@ def main():
     print(f"Error: Level Zero include path does not exist: {l0_path}")
     sys.exit(1)
   l0_api_list, rt_l0_api_list = get_l0_api_list(l0_path)
-  ext_api_list = get_extension_api_list(l0_path)
+  ext_api_list = get_extension_api_list(l0_path, os.path.join(dst_path, "level_zero"))
 
   ocl_path = sys.argv[3]
   if ocl_path and not os.path.exists(ocl_path):

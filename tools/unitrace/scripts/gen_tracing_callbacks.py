@@ -1212,7 +1212,7 @@ def main():
 
   # Parse and generate extension API tracing
   ext_funcs = []
-  for header_path in find_extension_headers(l0_path):
+  for header_path in find_extension_headers(l0_path, os.path.join(dst_path, "level_zero")):
     ext_funcs.extend(get_extension_functions(header_path))
 
   types_file_path = os.path.join(dst_path, "tracing.gen.types")

@@ -18,8 +18,10 @@ target_include_directories(internal_conditional_trace PRIVATE "${UNITRACE_BUILD_
 
 # The ittnotify static library name/location differs by platform:
 #   Linux:   ${UNITRACE_BUILD_DIR}/libittnotify.a   (also ittapi/bin/libittnotify.a)
-#   Windows: ${UNITRACE_BUILD_DIR}/ittapi/bin/libittnotify.lib
-if(WIN32 AND EXISTS "${UNITRACE_BUILD_DIR}/ittapi/bin/libittnotify.lib")
+#   Windows: ${UNITRACE_BUILD_DIR}/libittnotify.lib
+if(WIN32 AND EXISTS "${UNITRACE_BUILD_DIR}/libittnotify.lib")
+  set(ITTNOTIFY_LIB "${UNITRACE_BUILD_DIR}/libittnotify.lib")
+elseif(WIN32 AND EXISTS "${UNITRACE_BUILD_DIR}/ittapi/bin/libittnotify.lib")
   set(ITTNOTIFY_LIB "${UNITRACE_BUILD_DIR}/ittapi/bin/libittnotify.lib")
 elseif(EXISTS "${UNITRACE_BUILD_DIR}/libittnotify.a")
   set(ITTNOTIFY_LIB "${UNITRACE_BUILD_DIR}/libittnotify.a")

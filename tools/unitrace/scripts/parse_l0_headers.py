@@ -163,27 +163,33 @@ def get_extension_function_names(file_path: str) -> List[str]:
   return [func.name for func in get_extension_functions(file_path)]
 
 
-def find_extension_headers(l0_include_path: str) -> List[str]:
+def find_extension_headers(l0_include_path: str, staged_include_path: str = "") -> List[str]:
   """Find all extension header files in the driver_experimental directory.
 
   Args:
     l0_include_path: Path to level_zero include directory.
+    staged_include_path: Optional second level_zero include directory, where the
+      extension headers are staged when l0_include_path is an installed package
+      that does not contain them.
 
   Returns:
-    List of full paths to zex_*.h header files.
+    List of full paths to zex_*.h header files, one per file name; the staged
+    ones take precedence.
   """
-  exp_path = os.path.join(l0_include_path, "driver_experimental")
-  header_files = []
+  header_files = {}
 
-  if os.path.exists(exp_path):
+  for include_path in (staged_include_path, l0_include_path):
+    exp_path = os.path.join(include_path, "driver_experimental") if include_path else ""
+    if not os.path.isdir(exp_path):
+      continue
     for filename in os.listdir(exp_path):
       if filename.startswith("zex_") and filename.endswith(".h"):
         # Skip common headers that don't define functions
         if filename in ["zex_common.h"]:
           continue
-        header_files.append(os.path.join(exp_path, filename))
+        header_files.setdefault(filename, os.path.join(exp_path, filename))
 
-  return header_files
+  return list(header_files.values())
 
 
 def get_param_struct_field_name(param: FunctionParam) -> str:

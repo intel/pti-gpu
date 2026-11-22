@@ -113,7 +113,7 @@ def main():
   # Extension functions go into a separate list - they're not loaded from the library.
   # Skip the ones that graduated into the core API: they are declared above already.
   core_func_names = set(register_func_list) | set(api_func_list)
-  for header_path in find_extension_headers(l0_path):
+  for header_path in find_extension_headers(l0_path, os.path.join(dst_path, "level_zero")):
     ext_func_list.extend(func for func in get_extension_function_names(header_path)
                          if func not in core_func_names)
 

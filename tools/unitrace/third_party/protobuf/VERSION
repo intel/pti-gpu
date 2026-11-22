@@ -13,7 +13,7 @@ Perfetto tag (third_party/perfetto/VERSION, tools/install-build-deps in the
 Perfetto repo: protobuf v31.1 + Abseil 20250512.1). The generated trace classes
 and the runtime come from the combination Perfetto builds and tests with.
 
-How it is used: scripts/get_protobuf.py clones the tag (shallow), checks that
+How it is used: cmake/BuildProtobuf.cmake clones the tag (shallow), checks that
 it resolves to the commit above, builds Abseil and then protobuf as static,
 position-independent libraries into <build>/protobuf-install, and stamps the
 install with the pins, so a pin change rebuilds. libprotobuf (with Abseil and
@@ -24,7 +24,7 @@ To bump (keep in sync with Perfetto's tools/install-build-deps at PERFETTO_TAG):
   1. Read the protobuf and Abseil tags/commits from Perfetto's
      tools/install-build-deps at the Perfetto tag in use.
   2. Update PROTOBUF_TAG, PROTOBUF_COMMIT, ABSEIL_TAG, ABSEIL_COMMIT in
-     cmake/Perfetto.cmake.
+     cmake/ThirdPartyVersions.cmake.
   3. Update Tag/Commit here and in third_party/abseil/VERSION; refresh both
      LICENSE files from upstream at the new commits.
   4. Update third-party-programs.txt if a license changed.
