@@ -16,13 +16,49 @@
 
 #include <cstdlib>
 #include <thread>
+#include <vector>
+
+void RestrictPathPermissions(const std::string& path, bool is_directory) {
+    if (path.empty()) return;
+
+    std::error_code ec;    // best effort: never fatal
+    const auto perms = is_directory
+        ? CXX_STD_FILESYSTEM_NAMESPACE::perms::owner_all               // 0700
+        : (CXX_STD_FILESYSTEM_NAMESPACE::perms::owner_read |
+           CXX_STD_FILESYSTEM_NAMESPACE::perms::owner_write);          // 0600
+    // No perm_options: the default replaces, and std::experimental::filesystem
+    // has no perm_options.
+    CXX_STD_FILESYSTEM_NAMESPACE::permissions(path, perms, ec);
+}
+
+std::string LoggerFactory::SanitizePathComponent(const std::string& value, const char* fallback) {
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                             (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        // '/', '\\', NUL and anything else become '_': never a new path component.
+        out.push_back(allowed ? static_cast<char>(c) : '_');
+    }
+
+    // "." and ".." pass the filter but still traverse.
+    if (out.empty() || out == "." || out == "..") {
+        return fallback;
+    }
+    return out;
+}
 
 // LoggerFactory base constructor
 LoggerFactory::LoggerFactory(uint32_t app_id)
+    // Initializers follow declaration order (-Wreorder).
     : app_id_(app_id),
-      dir_path_(""),
       app_name_(ComputeAppName()),
-      rank_((utils::GetEnv("PMI_RANK").empty()) ? utils::GetEnv("PMIX_RANK") : utils::GetEnv("PMI_RANK"))
+      // The name is kept as is for traces; only the path copy is sanitized.
+      app_path_name_(SanitizePathComponent(app_name_, "unitrace")),
+      rank_(SanitizePathComponent(
+          (utils::GetEnv("PMI_RANK").empty()) ? utils::GetEnv("PMIX_RANK") : utils::GetEnv("PMI_RANK"),
+          "")),
+      dir_path_("")
 {}
 
 // LoggerFactory directory creation helper
@@ -30,8 +66,27 @@ void LoggerFactory::CreateDirectory(const std::string& dir) const {
     if (dir.empty()) return;
 
     try {
-        if (!CXX_STD_FILESYSTEM_NAMESPACE::exists(dir)) {
-            CXX_STD_FILESYSTEM_NAMESPACE::create_directories(dir);
+        CXX_STD_FILESYSTEM_NAMESPACE::path target(dir);
+        if (CXX_STD_FILESYSTEM_NAMESPACE::exists(target)) {
+            return;
+        }
+
+        // Only directories this call creates are tightened; existing parents are untouched.
+        std::vector<CXX_STD_FILESYSTEM_NAMESPACE::path> missing;
+        for (auto p = target; !p.empty() && !CXX_STD_FILESYSTEM_NAMESPACE::exists(p);
+             p = p.parent_path()) {
+            missing.push_back(p);
+            if (p == p.parent_path()) break;    // reached the root
+        }
+
+        std::error_code ec;
+        if (!CXX_STD_FILESYSTEM_NAMESPACE::create_directories(target, ec) || ec) {
+            // Lost a race or failed: this call created nothing to tighten.
+            return;
+        }
+
+        for (const auto& p : missing) {
+            RestrictPathPermissions(p.string(), /* is_directory = */ true);
         }
     } catch (const std::exception& e) {
         std::cerr << "[ERROR] Failed to create directory '" << dir << "': " << e.what() << std::endl;
@@ -157,6 +212,10 @@ std::shared_ptr<UniLogger> LoggerFactory::GetLoggerImpl(LoggerType type, int32_t
     }
     std::string filename = GenerateLogFileName(type, device_id);
     auto logger = std::make_shared<UniLogger>(filename, lazy_flush, lock_free, binary);
+    // Every file the factory creates goes through here: make it owner-only.
+    if (logger->IsLogToFile()) {
+        RestrictPathPermissions(filename, /* is_directory = */ false);
+    }
     loggers_[key] = logger;
     return logger;
 }
@@ -309,7 +368,7 @@ std::string LegacyLoggerFactory::GetMetricsFileName(const std::string& log_file,
 }
 
 std::string LegacyLoggerFactory::GetChromeTraceFileName() const {
-    std::string filename = app_name_;
+    std::string filename = app_path_name_;
     if (!dir_path_.empty()) {
         filename = (dir_path_ + '/' + filename);
     }
@@ -424,7 +483,7 @@ void ResultDirLoggerFactory::SetResultDirPaths() {
         dir += "rank_" + rank_ + ".";
     }
 
-    dir += app_name_ + "." + std::to_string(app_id_);
+    dir += app_path_name_ + "." + std::to_string(app_id_);
 
     dir_path_ = dir;
     metrics_dir_path_ = dir + "/metrics";

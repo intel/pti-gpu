@@ -31,6 +31,14 @@ inline const char* TimelineTraceExt() {
   return UseProtobufOutput() ? "pftrace" : "json";
 }
 
+// Make a file or directory owner-only: 0600 for files, 0700 for directories.
+// Otherwise output is typically world-readable (0644 / 0755).
+//
+// Best effort: a failure is not fatal. The path is briefly created with the
+// default mode before this runs; creating with the right mode is separate work.
+// On Windows this only maps to the read-only attribute, not a restrictive DACL.
+void RestrictPathPermissions(const std::string& path, bool is_directory);
+
 enum LoggerType {
   LOGGER_TYPE_LEGACY_SHARED_TRACE = 0,
   LOGGER_TYPE_TRACE_HOST_TIMING,
@@ -166,6 +174,10 @@ public:
 
 protected:
     static std::string ComputeAppName(void);
+    // Reduce an untrusted string (PMI_RANK/PMIX_RANK, process name) to one safe
+    // path component, so "../../etc" cannot escape the output directory. Keeps
+    // [A-Za-z0-9._-], maps the rest to '_', and returns fallback for "", "." or "..".
+    static std::string SanitizePathComponent(const std::string& value, const char* fallback);
     explicit LoggerFactory(uint32_t app_id);
     void CreateDirectory(const std::string& dir) const;
     std::shared_ptr<UniLogger> GetLoggerImpl(LoggerType type, int32_t device_id, bool lazy_flush, bool lock_free, bool binary = false) const;
@@ -184,7 +196,8 @@ protected:
     }
 
     uint32_t app_id_;
-    const std::string app_name_;
+    const std::string app_name_;       // as reported in traces
+    const std::string app_path_name_;  // sanitized: for output paths only
     const std::string rank_;
     std::string dir_path_; // Directory path for output, empty by default
     // Set by GetDisasmDirPath() to the directory it created, so that a subclass can

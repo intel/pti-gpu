@@ -841,6 +841,8 @@ class ZeMetricProfiler {
         desc->metric_file_name_ = logger_factory_->GenerateLogFileName(LOGGER_TYPE_METRICS_SAMPLING_TEMP, global_dev_cnt);
 
         desc->metric_file_stream_ = std::ofstream(desc->metric_file_name_, std::ios::out | std::ios::trunc | std::ios::binary);
+        // Opened outside the logger factory, so restrict it here.
+        RestrictPathPermissions(desc->metric_file_name_, /* is_directory = */ false);
 
         device_descriptors_.insert({device, desc});
 
