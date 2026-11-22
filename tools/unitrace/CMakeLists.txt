@@ -11,6 +11,7 @@ find_package(Python 3.9 COMPONENTS Interpreter REQUIRED)
 
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 include(HeaderFetch)   # also loads cmake/ThirdPartyVersions.cmake
+include(Hardening)
 
 # Print the configured build type and target bitness. unitrace only supports
 # 64-bit builds, so a 32-bit toolchain fails the configure step.
@@ -146,6 +147,7 @@ if (BUILD_WITH_MPI)
   find_package(MPI REQUIRED)
   add_library(unitrace_mpi SHARED
     "${PROJECT_SOURCE_DIR}/src/mpi/mpi.c")
+  UnitraceHardening(unitrace_mpi)
 
   target_link_libraries(unitrace_mpi
     PUBLIC MPI::MPI_C
@@ -171,6 +173,7 @@ add_library(unitrace_tool SHARED
   "${PROJECT_SOURCE_DIR}/src/tracer.cc"
   "${PROJECT_SOURCE_DIR}/src/utils/logger_factory.cc"
 )
+UnitraceHardening(unitrace_tool)
 link_directories(${ONEAPI_COMPILER_HOME}/lib)
 
 # On Windows the static ittnotify in the profiled application resolves this
@@ -238,6 +241,7 @@ if (BUILD_WITH_PERFETTO)
   # perfetto_trace.pb.cc would blow the MSVC 65535-export cap (LNK1189). Symbols
   # from a linked static lib are not auto-exported, so this keeps exports.def small.
   add_library(unitrace_perfetto_proto STATIC ${PERFETTO_PROTO_SRCS})
+  UnitraceHardening(unitrace_perfetto_proto)
   target_include_directories(unitrace_perfetto_proto SYSTEM PRIVATE
     "${PROTOBUF_INCLUDE}" "${PERFETTO_GEN_DIR}")
   set_target_properties(unitrace_perfetto_proto PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -304,6 +308,7 @@ add_executable(unitrace
   "${PROJECT_SOURCE_DIR}/src/unitrace.cc"
   "${PROJECT_SOURCE_DIR}/src/utils/logger_factory.cc"
 )
+UnitraceHardening(unitrace)
 # unitrace to depend on gen_l0_loader_header to ensure that it exists
 add_dependencies(unitrace gen_l0_loader_header)
 

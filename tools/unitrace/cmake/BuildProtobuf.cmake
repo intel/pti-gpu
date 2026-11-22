@@ -42,7 +42,7 @@ function(UnitraceBuildProtobuf out_ok tag commit abseil_tag abseil_commit protob
   set(${out_ok} FALSE PARENT_SCOPE)
   set(install "${PROJECT_BINARY_DIR}/protobuf-install")
   set(stamp "${install}/.unitrace-pins")
-  set(pins "protobuf ${tag} ${commit}\nabseil ${abseil_tag} ${abseil_commit}\n")
+  set(pins "protobuf ${tag} ${commit}\nabseil ${abseil_tag} ${abseil_commit}\nflags ${UNITRACE_HARDENING_C_FLAGS}\n")
 
   # Reuse only a complete install built from the same pins.
   _unitrace_protobuf_installed("${install}" complete)
@@ -104,8 +104,8 @@ function(UnitraceBuildProtobuf out_ok tag commit abseil_tag abseil_commit protob
     -DBUILD_SHARED_LIBS=OFF
     "-DCMAKE_INSTALL_PREFIX=${install}"
     "-DCMAKE_PREFIX_PATH=${install}"
-    "-DCMAKE_C_FLAGS=${nowarn}"
-    "-DCMAKE_CXX_FLAGS=${nowarn}")
+    "-DCMAKE_C_FLAGS=${nowarn} ${UNITRACE_HARDENING_C_FLAGS}"
+    "-DCMAKE_CXX_FLAGS=${nowarn} ${UNITRACE_HARDENING_C_FLAGS}")
 
   # 1. Abseil first, so protobuf finds it as a package
   set(absl_args -DABSL_PROPAGATE_CXX_STD=ON -DABSL_BUILD_TESTING=OFF -DABSL_ENABLE_INSTALL=ON)

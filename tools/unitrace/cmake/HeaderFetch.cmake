@@ -287,6 +287,7 @@ function(UnitraceBuildITT commit)
                           -G "${CMAKE_GENERATOR}" "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                           -DCMAKE_BUILD_TYPE=Release -Wno-dev
                           "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE=${_build}/bin"
+                          "-DCMAKE_C_FLAGS=${UNITRACE_HARDENING_C_FLAGS}"
                   RESULT_VARIABLE _rc)
   # --config selects Release for multi-config generators too.
   if (_rc EQUAL 0)
