@@ -1292,6 +1292,7 @@ int main(int argc, char *argv[]) {
   std::string executable_path = utils::GetExecutablePath();
 
   bool use_ld_lib_path = false;
+  bool collector_found = true;
   std::string lib_path = executable_path + LIB_UNITRACE_TOOL_NAME;
   FILE *fp;
 #ifdef _WIN32
@@ -1300,8 +1301,10 @@ int main(int argc, char *argv[]) {
     lib_path = executable_path + "/../" UNITRACE_INSTALL_LIBDIR "/" + LIB_UNITRACE_TOOL_NAME;
     err = fopen_s(&fp, lib_path.c_str(), "rb");
     if (err != 0 || fp == nullptr) {
-      use_ld_lib_path = true;
-      lib_path = LIB_UNITRACE_TOOL_NAME;
+      // Keep lib_path fully qualified; never inject a bare name (the target would
+      // resolve it via its own search order, CWE-427). Reported after ParseArgs so
+      // --help/--version/--pause etc. still work on an incomplete install.
+      collector_found = false;
     } else {
       fclose(fp);
     }
@@ -1369,6 +1372,13 @@ int main(int argc, char *argv[]) {
       Usage(argv[0]);
     }
     return app_index? 1 : 0;
+  }
+
+  if (!collector_found) {
+    std::cerr << "[ERROR] Installation is incomplete: " << LIB_UNITRACE_TOOL_NAME
+              << " was not found next to the executable or in ../" UNITRACE_INSTALL_LIBDIR
+              << std::endl;
+    return -1;
   }
 
   std::vector<char*> app_args;
