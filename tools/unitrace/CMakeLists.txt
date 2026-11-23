@@ -490,15 +490,13 @@ endif()
 # PTI SDK ships the repository-root one) and the full license texts with their
 # version records.
 set(UNITRACE_INSTALL_DOCDIR "${CMAKE_INSTALL_DATAROOTDIR}/doc/unitrace")
+# unitrace's own third-party notices, the repository's (outbound) MIT license
+# (next to the notices as the SWLC notice guidelines require) and security
+# policy, both from the repository root, and the secure deployment guide.
 install(FILES ${PROJECT_SOURCE_DIR}/third-party-programs.txt
-        DESTINATION ${UNITRACE_INSTALL_DOCDIR}
-        COMPONENT Unitrace_Runtime)
-# unitrace's own (outbound) MIT license, next to the notices as the SWLC notice
-# guidelines require. It lives at the repository root.
-install(FILES ${PROJECT_SOURCE_DIR}/../../LICENSE
-        DESTINATION ${UNITRACE_INSTALL_DOCDIR}
-        COMPONENT Unitrace_Runtime)
-install(FILES ${PROJECT_SOURCE_DIR}/../../SECURITY.md ${PROJECT_SOURCE_DIR}/doc/secure_deployment.md
+              ${PROJECT_SOURCE_DIR}/../../LICENSE
+              ${PROJECT_SOURCE_DIR}/../../SECURITY.md
+              ${PROJECT_SOURCE_DIR}/doc/secure_deployment.md
         DESTINATION ${UNITRACE_INSTALL_DOCDIR}
         COMPONENT Unitrace_Runtime)
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/third_party/

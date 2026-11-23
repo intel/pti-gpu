@@ -27,6 +27,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <unistd.h>
 #include <signal.h>
 
@@ -130,6 +131,35 @@ static bool IsTraceFormat(const std::string& str) {
 
 void SetTracingEnvironment() {
   utils::SetEnv("ZE_ENABLE_TRACING_LAYER", "1");
+}
+
+// 64 random bits from the OS as 16 hex characters: the per-run id in the names
+// of the launcher-to-collector control segments (see unicontrol.h).
+static bool GenerateControlId(std::string& id) {
+  unsigned char rnd[8];
+#ifdef _WIN32
+  if (BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    return false;
+  }
+#else /* _WIN32 */
+  size_t got = 0;
+  while (got < sizeof(rnd)) {
+    const ssize_t n = getrandom(rnd + got, sizeof(rnd) - got, 0);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    got += static_cast<size_t>(n);
+  }
+#endif /* _WIN32 */
+  char text[2 * sizeof(rnd) + 1];
+  for (size_t i = 0; i < sizeof(rnd); ++i) {
+    snprintf(text + 2 * i, 3, "%02x", rnd[i]);
+  }
+  id = text;
+  return true;
 }
 
 void SetProfilingEnvironment() {
@@ -1400,6 +1430,17 @@ int main(int argc, char *argv[]) {
   app_args.push_back(nullptr);
 
   CreateConfigLog(unitrace_version, unitrace_args, app_args);
+
+  // This run's metric control id, always fresh: an id inherited from an
+  // enclosing unitrace run must not reach this run's children.
+  {
+    std::string control_id;
+    if (!GenerateControlId(control_id)) {
+      std::cerr << "[ERROR] Failed to generate a random control id" << std::endl;
+      return 1;
+    }
+    UniController::SetMetricControlId(control_id);
+  }
 
   const bool named_session = !utils::GetEnv("UNITRACE_Session").empty();
   // A nameless session can still be stopped from within the application via
