@@ -34,6 +34,8 @@
 // run; and a segment left behind by another user's crashed launcher is fatal,
 // because /dev/shm is sticky and only the owner can unlink it.
 // A stale segment from the SAME user is recreated by Create(force_recreate).
+// The segment is created owner-only (0600): the name is already per-user, so
+// no other user has a legitimate reason to read or write the control block.
 inline const std::string& GetShmUserTag() {
     static const std::string tag = [] {
 #ifdef _WIN32
@@ -128,6 +130,27 @@ public:
     }
 
 #ifndef _WIN32
+    // An existing segment keeps the mode it was created with; shm_open's mode
+    // argument does not apply to it. Never map a control block we do not own
+    // or that others can access: a segment left 0666 by an older build, or one
+    // another local user pre-created under our name (sticky /dev/shm allows
+    // that). On failure the descriptor is closed and handle_ reset.
+    bool VerifyOwnerOnly(const char* session) {
+        struct stat st;
+        if (fstat(handle_, &st) != 0) {
+            std::cerr << "[ERROR] Failed to stat shared memory for session " << session << " (" << GetErrorMessage(errno) << ")" << std::endl;
+        } else if (st.st_uid != geteuid() || (st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+            std::cerr << "[ERROR] Shared memory " << shm_name_ << " exists with unsafe ownership or permissions (mode "
+                      << std::oct << (st.st_mode & 0777) << std::dec << "). If it is yours, remove it with: rm /dev/shm" << shm_name_
+                      << "; otherwise it was created by another user -- report it to the administrator." << std::endl;
+        } else {
+            return true;
+        }
+        close(handle_);
+        handle_ = -1;
+        return false;
+    }
+
     SharedMemoryReturnStatus Create(const char* session, size_t size, bool force_recreate = false) {
         // create shared memory object
         if (!SetSessionNameSize(session, size)) {
@@ -135,7 +158,7 @@ public:
         }
 
         bool already_existed = false;
-        handle_ = shm_open(shm_name_, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+        handle_ = shm_open(shm_name_, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
         if (handle_ == -1) {
             if (errno == EEXIST && force_recreate) {
                 // Stale shared memory from abnormal termination; clean up and recreate.
@@ -145,15 +168,19 @@ public:
                 if (shm_unlink(shm_name_) != 0 && errno != ENOENT) {
                     std::cerr << "[WARNING] Failed to remove stale shared memory " << shm_name_ << " (" << GetErrorMessage(errno) << ")" << std::endl;
                 }
-                handle_ = shm_open(shm_name_, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+                handle_ = shm_open(shm_name_, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
             } else if (errno == EEXIST) {
-                handle_ = shm_open(shm_name_, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+                handle_ = shm_open(shm_name_, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
                 already_existed = true;
             }
             if (handle_ == -1) {
                 std::cerr << "[ERROR] Failed to create shared memory for session " << session << " (" << GetErrorMessage(errno) << ")" << std::endl;
                 return SHM_FAILED;
             }
+        }
+
+        if (already_existed && !VerifyOwnerOnly(session)) {
+            return SHM_FAILED;
         }
 
         // set size of shared memory
@@ -186,10 +213,13 @@ public:
             return SHM_FAILED;
         }
 
-        handle_ = shm_open(shm_name_, O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+        handle_ = shm_open(shm_name_, O_RDWR, S_IRUSR | S_IWUSR);
         if (handle_ == -1) {
             std::cerr << "[WARNING] Session " << session << " is already stopped" << std::endl;
             return SHM_STOPPED;
+        }
+        if (!VerifyOwnerOnly(session)) {
+            return SHM_FAILED;
         }
 
         // map shared memory
@@ -217,10 +247,13 @@ public:
             return SHM_FAILED;
         }
 
-        handle_ = shm_open(shm_name_, O_RDONLY, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+        handle_ = shm_open(shm_name_, O_RDONLY, S_IRUSR | S_IWUSR);
         if (handle_ == -1) {
             std::cerr << "[WARNING] Session " << session << " is already stopped" << std::endl;
             return SHM_STOPPED;
+        }
+        if (!VerifyOwnerOnly(session)) {
+            return SHM_FAILED;
         }
 
         // map shared memory

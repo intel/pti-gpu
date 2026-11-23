@@ -113,6 +113,11 @@ bool IsNumericString(const std::string& str) {
   return std::all_of(str.begin(), str.end(), [](unsigned char c) {return std::isdigit(c);});
 }
 
+// A signal number: non-empty, digits only, not zero (signal 0 only probes a process).
+static bool IsSignalNumber(const std::string& str) {
+  return !str.empty() && IsNumericString(str) && str.find_first_not_of('0') != std::string::npos;
+}
+
 static bool IsZeroOrOne(const std::string& str) {
   return str == "0" || str == "1";
 }
@@ -441,7 +446,7 @@ inline constexpr CliOption kCliOptions[] = {
         "UNITRACE_Session", IsAlphanumericString),
   Opt::Value("--teardown-on-signal", nullptr, "int", "session", "signum",
         "Try to gracefully shut down in case the application crashes or is terminated or <signum> is raised",
-        "UNITRACE_TeardownOnSignal", IsNumericString),
+        "UNITRACE_TeardownOnSignal", IsSignalNumber),
   // pause/resume/stop stay in --help and dispatch, but are SchemaOmit()ted:
   // the launcher UI drives session control with dedicated buttons, not the form.
   Opt::Value("--pause", nullptr, "string", "session", "session",
@@ -1887,8 +1892,16 @@ int main(int argc, char *argv[]) {
     }
 
     if (!success) {
+      // The target was created suspended and never resumed; do not leave it behind.
+      TerminateProcess(pi.hProcess, 1);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
       std::cerr << "[ERROR] Failed to initialize the tool " << std::endl;
+      TearDown();
+      return 1;
     }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
   }
   else {
     std::cerr << "[ERROR] Failed to launch target application: " << app_args[0] << std::endl;

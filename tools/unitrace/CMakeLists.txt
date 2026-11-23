@@ -498,6 +498,9 @@ install(FILES ${PROJECT_SOURCE_DIR}/third-party-programs.txt
 install(FILES ${PROJECT_SOURCE_DIR}/../../LICENSE
         DESTINATION ${UNITRACE_INSTALL_DOCDIR}
         COMPONENT Unitrace_Runtime)
+install(FILES ${PROJECT_SOURCE_DIR}/../../SECURITY.md ${PROJECT_SOURCE_DIR}/doc/secure_deployment.md
+        DESTINATION ${UNITRACE_INSTALL_DOCDIR}
+        COMPONENT Unitrace_Runtime)
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/third_party/
         DESTINATION ${UNITRACE_INSTALL_DOCDIR}/third_party
         COMPONENT Unitrace_Runtime)

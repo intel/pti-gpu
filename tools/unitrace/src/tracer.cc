@@ -17,6 +17,7 @@
 #include "tracer.h"
 #include "unitimer.h"
 #include "unicontrol.h"
+#include "utils_host.h"
 
 #include "version.h"
 #include "unitrace_tool_commit_hash.h"
@@ -366,14 +367,19 @@ void CONSTRUCTOR Init(void) {
       sigterm_handler = handler;
     }
 
-    // signals user specified
-    int signum = std::atoi(utils::GetEnv("UNITRACE_TeardownOnSignal").c_str());
-    handler = std::signal(signum, HandleAbnormalTermination);
-    if (handler != SIG_ERR) {
-      siguser_handler = handler;
-    }
-    else {
-      std::cerr << "[ERROR] Invalid signal specified for teardown" << std::endl;
+    // signals user specified: the whole value must be a positive signal number
+    int signum = 0;
+    const std::string sig_text = utils::GetEnv("UNITRACE_TeardownOnSignal");
+    if (!ToInt(sig_text, signum) || signum <= 0) {
+      std::cerr << "[ERROR] Invalid signal specified for teardown: \"" << sig_text << "\"" << std::endl;
+    } else {
+      handler = std::signal(signum, HandleAbnormalTermination);
+      if (handler != SIG_ERR) {
+        siguser_handler = handler;
+      }
+      else {
+        std::cerr << "[ERROR] Invalid signal specified for teardown: " << signum << std::endl;
+      }
     }
   }
 

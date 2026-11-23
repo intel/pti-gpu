@@ -5,6 +5,10 @@
 This is a performance tool for Intel(R) oneAPI applications. It traces and profiles host/device activities, interactions, and hardware utilization for
 Intel(R) GPU applications.
 
+Security properties, secure defaults and the settings that widen the tool's
+reach are described in [doc/secure_deployment.md](doc/secure_deployment.md);
+to report a vulnerability see [SECURITY.md](../../SECURITY.md).
+
 ## Supported Platforms
 
 - Linux
