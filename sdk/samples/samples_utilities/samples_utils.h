@@ -17,22 +17,26 @@
 #include "pti/pti_view.h"
 
 namespace samples_utils {
-#define PTI_THROW(X)                                                                      \
-  do {                                                                                    \
-    if (X != pti_result::PTI_SUCCESS) {                                                   \
-      std::string error_msg =                                                             \
-          "PTI CALL FAILED: " #X " WITH ERROR: " + std::string{ptiResultTypeToString(X)}; \
-      throw std::runtime_error(error_msg);                                                \
-    }                                                                                     \
+#define PTI_THROW(X)                                                                          \
+  do {                                                                                        \
+    const pti_result pti_throw_result_low_probability_name_conflict = (X);                    \
+    if (pti_throw_result_low_probability_name_conflict != pti_result::PTI_SUCCESS) {          \
+      std::string error_msg =                                                                 \
+          "PTI CALL FAILED: " #X " WITH ERROR: " +                                            \
+          std::string{ptiResultTypeToString(pti_throw_result_low_probability_name_conflict)}; \
+      throw std::runtime_error(error_msg);                                                    \
+    }                                                                                         \
   } while (0)
 
-#define PTI_CHECK_SUCCESS(X)                                                            \
-  do {                                                                                  \
-    if (X != pti_result::PTI_SUCCESS) {                                                 \
-      std::cerr << "PTI CALL FAILED: " #X << " WITH ERROR " << ptiResultTypeToString(X) \
-                << std::endl;                                                           \
-      std::exit(EXIT_FAILURE);                                                          \
-    }                                                                                   \
+#define PTI_CHECK_SUCCESS(X)                                                                     \
+  do {                                                                                           \
+    const pti_result pti_check_success_result_low_probability_name_conflict = (X);               \
+    if (pti_check_success_result_low_probability_name_conflict != pti_result::PTI_SUCCESS) {     \
+      std::cerr << "PTI CALL FAILED: " #X << " WITH ERROR "                                      \
+                << ptiResultTypeToString(pti_check_success_result_low_probability_name_conflict) \
+                << std::endl;                                                                    \
+      std::exit(EXIT_FAILURE);                                                                   \
+    }                                                                                            \
   } while (0)
 
 inline constexpr auto kDefaultPtiBufferAlignment = std::align_val_t{1};

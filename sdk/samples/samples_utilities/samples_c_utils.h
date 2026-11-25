@@ -13,12 +13,14 @@
 #include "pti/pti_callback.h"
 #include "pti/pti_view.h"
 
-#define PTI_CHECK_SUCCESS(X)                                                                \
-  do {                                                                                      \
-    if (X != PTI_SUCCESS) {                                                                 \
-      fprintf(stderr, "PTI CALL FAILED: " #X " WITH ERROR %s\n", ptiResultTypeToString(X)); \
-      exit(EXIT_FAILURE);                                                                   \
-    }                                                                                       \
+#define PTI_CHECK_SUCCESS(X)                                                                  \
+  do {                                                                                        \
+    const pti_result pti_check_success_result_low_probability_name_conflict = (X);            \
+    if (pti_check_success_result_low_probability_name_conflict != PTI_SUCCESS) {              \
+      fprintf(stderr, "PTI CALL FAILED: " #X " WITH ERROR %s\n",                              \
+              ptiResultTypeToString(pti_check_success_result_low_probability_name_conflict)); \
+      exit(EXIT_FAILURE);                                                                     \
+    }                                                                                         \
   } while (0)
 
 void PrintUuidC(uint8_t* uuid, const char* prefix) {
