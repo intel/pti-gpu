@@ -1277,9 +1277,14 @@ if(PTI_BUILD_SAMPLES AND HAVE_SYCL)
     mt-awk-test mt-awk-test-immediate run-dpc_gemm run-onemkl_gemm_exe run-vec_sqadd
     run-iso run-callback PROPERTIES LABELS "functional;samples")
 
+  # Auto mode profiles every GPU, which the library rejects when the GPUs are not the same
+  # model. The sample then exits before collecting anything, so report Skipped, not Failed.
+  # Match only the error name (as test_metrics_scope_multiprocess.py does), not the text around
+  # it: PTI_CHECK_SUCCESS prints "WITH ERROR <name>", PTI_THROW prints "WITH ERROR: <name>".
   set_tests_properties(
     run-metrics-scope PROPERTIES ENVIRONMENT "ZET_ENABLE_METRICS=1" LABELS
-    "functional;samples;metrics;hw-metrics-scope")
+    "functional;samples;metrics;hw-metrics-scope"
+    SKIP_REGULAR_EXPRESSION "PTI_ERROR_METRICS_SCOPE_DEVICE_TYPE_NOT_UNIFORM")
 
   set_tests_properties(
     run-metrics-perf PROPERTIES ENVIRONMENT "ZET_ENABLE_METRICS=1" LABELS

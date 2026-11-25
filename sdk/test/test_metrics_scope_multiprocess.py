@@ -16,7 +16,8 @@
 #   3. the wall-clock collection windows reported by the two processes overlap
 #      (i.e. they were collecting metrics at the same time).
 #
-# Skip (CTest SKIP_RETURN_CODE = 77) when the host has fewer than 2 L0 GPUs.
+# Skip (CTest SKIP_RETURN_CODE = 77) when the host has fewer than 2 L0 GPUs, or
+# when its GPUs are not the same model (auto-detect mode rejects that).
 
 import argparse
 import re
@@ -30,6 +31,8 @@ WINDOW_START_KEY = "collection_window_start_ns"
 WINDOW_STOP_KEY = "collection_window_stop_ns"
 # 77 is the GNU Autotools / CTest convention for "test skipped".
 SKIP_EXIT = 77
+# Printed by the sample when auto-detect mode rejects GPUs of different models.
+NON_UNIFORM_ERROR = "PTI_ERROR_METRICS_SCOPE_DEVICE_TYPE_NOT_UNIFORM"
 
 
 def parse_pti_mp(stdout: str) -> dict:
@@ -87,7 +90,7 @@ def short_kernel_name(name: str) -> str:
     return last if last else name
 
 
-def probe_gpu_count(binary: str) -> int:
+def probe_gpu_count(binary: str) -> Tuple[int, bool]:
     proc = subprocess.run(
         [
             binary,
@@ -115,11 +118,14 @@ def probe_gpu_count(binary: str) -> int:
         print(proc.stdout, file=sys.stderr)
         print("---- probe stderr ----", file=sys.stderr)
         print(proc.stderr, file=sys.stderr)
-        return 0
+        return 0, False
+    # The sample reports the error on stderr; checking both streams keeps this
+    # working if that ever changes.
+    non_uniform = NON_UNIFORM_ERROR in proc.stdout or NON_UNIFORM_ERROR in proc.stderr
     try:
-        return int(info[GPU_COUNT_KEY])
+        return int(info[GPU_COUNT_KEY]), non_uniform
     except ValueError:
-        return 0
+        return 0, False
 
 
 def spawn_worker(
@@ -175,9 +181,16 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    gpu_count = probe_gpu_count(args.sample_binary)
+    gpu_count, non_uniform = probe_gpu_count(args.sample_binary)
     if gpu_count < 2:
         print(f"[driver] need >= 2 GPUs, found {gpu_count}; skipping", file=sys.stderr)
+        return SKIP_EXIT
+    if non_uniform:
+        print(
+            f"[driver] the {gpu_count} GPUs are not the same model, so auto-detect "
+            "mode cannot profile them together; skipping",
+            file=sys.stderr,
+        )
         return SKIP_EXIT
 
     procs = [

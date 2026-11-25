@@ -288,9 +288,12 @@ class GemmMetricsScopeFixtureTest : public ::testing::Test {
     }
   }
 
-  void ConfigureOrSkipIfNonUniform(pti_scope_collection_handle_t scope_handle,
-                                   pti_device_handle_t* device_handles, uint32_t device_count,
-                                   const char** metric_names, uint32_t metric_count) {
+  // Sets *configured to true only on success. Callers cannot use IsSkipped(): it is false once
+  // the test has any failure, even after GTEST_SKIP().
+  void ConfigureOrSkipIfNonUniformImpl(bool* configured, pti_scope_collection_handle_t scope_handle,
+                                       pti_device_handle_t* device_handles, uint32_t device_count,
+                                       const char** metric_names, uint32_t metric_count) {
+    *configured = false;
     pti_result result =
         ptiMetricsScopeConfigure(scope_handle, PTI_METRICS_SCOPE_AUTO_KERNEL, device_handles,
                                  device_count, metric_names, metric_count);
@@ -315,6 +318,7 @@ class GemmMetricsScopeFixtureTest : public ::testing::Test {
       GTEST_SKIP() << oss.str();
     }
     ASSERT_EQ(PTI_SUCCESS, result) << "Configure failed: " << result;
+    *configured = true;
   }
 
   void RunGemmThreadsPerDevice(int threads_per_device, int kernels_per_thread,
@@ -399,6 +403,16 @@ class GemmMetricsScopeMultiDeviceFixtureTest : public GemmMetricsScopeFixtureTes
     }
   }
 };
+
+// GTEST_SKIP() and ASSERT_*() only return from the helper, so the test body has to return too.
+#define CONFIGURE_OR_SKIP_IF_NON_UNIFORM(...)                     \
+  do {                                                            \
+    bool configured_ok = false;                                   \
+    ConfigureOrSkipIfNonUniformImpl(&configured_ok, __VA_ARGS__); \
+    if (!configured_ok) {                                         \
+      return;                                                     \
+    }                                                             \
+  } while (0)
 
 // Overhead tracking Callbacks
 void ProcessViewBufferWithOverhead(unsigned char* buf, std::size_t /*buf_size*/,
@@ -1229,8 +1243,8 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCollectsBeyondQueryPoolCapacity) {
 
   pti_device_handle_t device = devices.at(0)._handle;
   auto kMetricNames = std::array{"GpuTime", "GpuCoreClocks"};
-  ConfigureOrSkipIfNonUniform(scope_handle, &device, 1, kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(scope_handle, &device, 1, kMetricNames.data(),
+                                   static_cast<uint32_t>(kMetricNames.size()));
 
   // Size one buffer to hold every record, so buffer rotation is not a variable here.
   ASSERT_EQ(ptiMetricsScopeSetCollectionBufferSize(scope_handle, 8 * 1024 * 1024), PTI_SUCCESS);
@@ -2479,9 +2493,9 @@ TEST_F(GemmMetricsScopeFixtureTest, StartStopCollection) {
   }
   auto kMetricNames = std::array{"GpuTime"};
 
-  ConfigureOrSkipIfNonUniform(handle, device_handles.data(),
-                              static_cast<uint32_t>(device_handles.size()), kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(),
+                                   static_cast<uint32_t>(device_handles.size()),
+                                   kMetricNames.data(), static_cast<uint32_t>(kMetricNames.size()));
 
   EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle, 1024));
 
@@ -2512,9 +2526,9 @@ TEST_F(GemmMetricsScopeFixtureTest, CompleteWorkflowWithGemm) {
                                  "XVE_STALL"};
   const auto metric_count = static_cast<uint32_t>(kMetricNames.size());
 
-  ConfigureOrSkipIfNonUniform(handle, device_handles.data(),
-                              static_cast<uint32_t>(device_handles.size()), kMetricNames.data(),
-                              metric_count);
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(),
+                                   static_cast<uint32_t>(device_handles.size()),
+                                   kMetricNames.data(), metric_count);
 
   size_t buffer_size = 0;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle, 50, &buffer_size));
@@ -2582,8 +2596,8 @@ TEST_F(GemmMetricsScopeFixtureTest, AutoDetectStartStop) {
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
   auto kMetricNames = std::array{"GpuTime"};
-  ConfigureOrSkipIfNonUniform(handle, nullptr, 0, kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, nullptr, 0, kMetricNames.data(),
+                                   static_cast<uint32_t>(kMetricNames.size()));
 
   EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle, 1024));
   EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle));
@@ -2605,7 +2619,8 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceMultiThreadedConcurren
   auto kMetricNames = std::array{"GpuTime", "GpuCoreClocks"};
   const auto metric_count = static_cast<uint32_t>(kMetricNames.size());
 
-  ConfigureOrSkipIfNonUniform(handle, device_handles.data(), 2, kMetricNames.data(), metric_count);
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
+                                   metric_count);
 
   size_t buffer_size = 0;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle, 200, &buffer_size));
@@ -2641,8 +2656,8 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceKernelOnlyOnOneDevice)
   std::vector<pti_device_handle_t> device_handles = {devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
 
-  ConfigureOrSkipIfNonUniform(handle, device_handles.data(), 2, kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
+                                   static_cast<uint32_t>(kMetricNames.size()));
 
   size_t buffer_size = 0;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle, 10, &buffer_size));
@@ -2681,8 +2696,8 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceBufferRotationBothDevi
   std::vector<pti_device_handle_t> device_handles = {devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
 
-  ConfigureOrSkipIfNonUniform(handle, device_handles.data(), 2, kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
+                                   static_cast<uint32_t>(kMetricNames.size()));
 
   // Small buffer (~5 records) to force rotation across 20 kernels per device.
   size_t small_buffer_size = 0;
@@ -2738,8 +2753,8 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceReconfigureAfterStop) 
   // Cycle 1: 2 devices, no GPU work submitted.
   std::vector<pti_device_handle_t> two_devices = {devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
-  ConfigureOrSkipIfNonUniform(handle, two_devices.data(), 2, kMetricNames.data(),
-                              static_cast<uint32_t>(kMetricNames.size()));
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, two_devices.data(), 2, kMetricNames.data(),
+                                   static_cast<uint32_t>(kMetricNames.size()));
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle, 1024));
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle));
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle));
@@ -2784,7 +2799,7 @@ TEST_F(GemmMetricsScopeFixtureTest, AutoDetectMultiThreadedAllDevices) {
   auto kMetricNames = std::array{"GpuTime", "GpuCoreClocks"};
   const auto metric_count = static_cast<uint32_t>(kMetricNames.size());
 
-  ConfigureOrSkipIfNonUniform(handle, nullptr, 0, kMetricNames.data(), metric_count);
+  CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, nullptr, 0, kMetricNames.data(), metric_count);
 
   std::vector<pti_device_handle_t> all_handles;
   for (const auto& d : devices) {
