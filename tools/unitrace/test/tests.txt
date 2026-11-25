@@ -202,6 +202,12 @@ command           = cpp_test/shared_memory/check_shared_memory.py {bin}
 requires          = none
 defaults-scenario = False
 
+[windows_cmdline]
+platform          = Windows
+command           = cpp_test/windows_cmdline/check_windows_cmdline.py {bin}
+requires          = none
+defaults-scenario = False
+
 [event_reset_immediate_cl]
 command  = run_test.py event_reset -- -im
 scenario = -h

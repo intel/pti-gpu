@@ -265,6 +265,73 @@ inline std::vector<std::string> SplitString(const std::string& s, char delimiter
   return res;
 }
 
+// Helpers that build the CreateProcess command line (unit-tested in
+// test/cpp_test/windows_cmdline).
+
+// Append arg to cmdline, quoted so the child's CommandLineToArgvW/CRT parser
+// gets it back unchanged (CWE-88). code_page: code page of arg; 0 = CP_ACP.
+// It is needed because a DBCS trail byte can be 0x5c and is not a backslash.
+inline void AppendQuotedWindowsArg(const std::string& arg, std::string& cmdline,
+                                   unsigned code_page = 0) {
+  if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) {
+    cmdline += arg;  // nothing the splitter treats specially, pass through as is
+    return;
+  }
+
+  // Byte length of the character at arg[i].
+  auto char_size = [&](size_t i) -> size_t {
+#if defined(_WIN32)
+    if (IsDBCSLeadByteEx(code_page, static_cast<BYTE>(arg[i])) && i + 1 < arg.size()) {
+      return 2;
+    }
+#else
+    (void)code_page;
+    (void)i;
+#endif
+    return 1;
+  };
+
+  cmdline += '"';
+  for (size_t i = 0;; i += char_size(i)) {
+    size_t backslashes = 0;
+    while (i < arg.size() && arg[i] == '\\') {
+      ++i;
+      ++backslashes;
+    }
+
+    if (i == arg.size()) {
+      // Keep trailing backslashes from escaping the closing quote.
+      cmdline.append(backslashes * 2, '\\');
+      break;
+    }
+
+    if (arg[i] == '"') {
+      // Double the backslashes and escape the quote.
+      cmdline.append(backslashes * 2 + 1, '\\');
+    } else {
+      cmdline.append(backslashes, '\\');
+    }
+    cmdline.append(arg, i, char_size(i));
+  }
+  cmdline += '"';
+}
+
+// Build the CreateProcess command line from a null-terminated argv (as for
+// execv()). Returns a writable buffer: CreateProcess may modify it in place.
+inline std::vector<char> BuildWindowsCommandLine(const std::vector<char*>& args) {
+  std::string cmdline;
+  for (size_t i = 0; i < args.size() && args[i] != nullptr; ++i) {
+    if (i != 0) {
+      cmdline += ' ';
+    }
+    AppendQuotedWindowsArg(args[i], cmdline);
+  }
+
+  std::vector<char> buffer(cmdline.begin(), cmdline.end());
+  buffer.push_back('\0');
+  return buffer;
+}
+
 } // namespace utils
 
 #endif // UNITRACE_UTILS_UTILS_H_

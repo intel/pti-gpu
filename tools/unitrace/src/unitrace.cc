@@ -1781,17 +1781,14 @@ int main(int argc, char *argv[]) {
     utils::SetEnv("UNITRACE_DataDir", data_dir);
   }
 
-  std::string cmdline = "";
-  for (int i = 0; i < app_args.size() - 1; ++i) {
-    cmdline += app_args[i];
-    cmdline += " ";
-  }
+  // Quote each argument so the child parses it back unchanged (CWE-88).
+  std::vector<char> cmdline = utils::BuildWindowsCommandLine(app_args);
 
   PROCESS_INFORMATION pi = {0};
   STARTUPINFO si = {0};
   si.cb = sizeof(si);
 
-  if (CreateProcessA(app_args[0], LPSTR(cmdline.c_str()), nullptr, nullptr, false, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+  if (CreateProcessA(app_args[0], cmdline.data(), nullptr, nullptr, false, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
     BOOL success = FALSE;
     HANDLE init_done = nullptr;
     do {
