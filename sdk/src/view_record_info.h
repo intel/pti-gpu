@@ -12,32 +12,43 @@
 #include "pti/pti_view.h"
 
 inline constexpr auto kReserved = 0;
-inline constexpr auto kSizeOfViewRecordTable = 13;
+// Number of pti_view_kind values: one place for this number. When you add a view kind, set
+// the new last kind here, and add its line at the end of kViewSizeLookupTable below.
+inline constexpr std::size_t kPtiViewKindCount = static_cast<std::size_t>(PTI_VIEW_SYCL_API) + 1;
 
 // kViewSizeLookUpTable
 //
 // Table of view record enum identifiers to their size. The spot in the
 // array corresponds to the underlying value of a member of the
-// pti_view_kind enum.
+// pti_view_kind enum, so the table has one entry for each view kind.
+// Several kinds can share one record type: PTI_VIEW_DRIVER_API,
+// PTI_VIEW_RUNTIME_API and PTI_VIEW_SYCL_API all use pti_view_record_api.
+// GetViewSize() and list_of_api_view_state (view_helpers.h) are indexed by
+// the kind value, so each kind needs its own entry.
 //
 // clang-format off
-inline constexpr std::array<std::size_t, kSizeOfViewRecordTable> kViewSizeLookupTable{
+inline constexpr std::array<std::size_t, kPtiViewKindCount> kViewSizeLookupTable{
     kReserved,                                        // PTI_VIEW_INVALID
     sizeof(pti_view_record_kernel_v2),                // PTI_VIEW_DEVICE_GPU_KERNEL
     kReserved,                                        // PTI_VIEW_DEVICE_CPU_KERNEL
-    sizeof(pti_view_record_api),                      // PTI_VIEW_LEVEL_ZERO_CALLS
+    sizeof(pti_view_record_api),                      // PTI_VIEW_DRIVER_API
     kReserved,                                        // PTI_VIEW_RESERVED
     sizeof(pti_view_record_overhead),                 // PTI_VIEW_COLLECTION_OVERHEAD
-    sizeof(pti_view_record_api),                      // PTI_VIEW_SYCL_RUNTIME_CALLS
+    sizeof(pti_view_record_api),                      // PTI_VIEW_RUNTIME_API
     sizeof(pti_view_record_external_correlation),     // PTI_VIEW_EXTERNAL_CORRELATION
     sizeof(pti_view_record_memory_copy_v2),           // PTI_VIEW_DEVICE_GPU_MEM_COPY
     sizeof(pti_view_record_memory_fill_v2),           // PTI_VIEW_DEVICE_GPU_MEM_FILL
     sizeof(pti_view_record_memory_copy_p2p_v3),       // PTI_VIEW_DEVICE_GPU_MEM_COPY_P2P
     sizeof(pti_view_record_synchronization),          // PTI_VIEW_DEVICE_SYNCHRONIZATION
     sizeof(pti_view_record_comms_v2),                 // PTI_VIEW_COMMUNICATION
+    sizeof(pti_view_record_api),                      // PTI_VIEW_SYCL_API
 };
-
 // clang-format on
+
+// A std::array with fewer values than its size compiles, and fills the rest with 0
+// (kReserved). Stop the build if the line of the last kind is missing.
+static_assert(kViewSizeLookupTable.back() != kReserved,
+              "kViewSizeLookupTable: a view is missing in the views size lookup table.");
 
 // SizeOfLargestViewRecord()
 //

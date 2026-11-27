@@ -2260,28 +2260,11 @@ class ZeCollector {
     command->context = context;
     // Need kernel_id on Enter as it might be needed for Callback API
     command->kernel_id = UniKernelId::GetKernelId();
-    if (command->props.type == KernelCommandType::kKernel) {
-      if (sycl_data_kview.cid_) {
-        command->corr_id_ = sycl_data_kview.cid_;
-      } else {
-        command->corr_id_ = UniCorrId::GetUniCorrId();
-#if defined(PTI_TRACE_SYCL)
-        if (SyclCollector::Instance().Enabled()) {
-          sycl_data_kview.cid_ = command->corr_id_;
-        }
-#endif
-      }
-    } else if (command->props.type == KernelCommandType::kMemory) {
-      if (sycl_data_mview.cid_) {
-        command->corr_id_ = sycl_data_mview.cid_;
-      } else {
-        command->corr_id_ = UniCorrId::GetUniCorrId();
-#if defined(PTI_TRACE_SYCL)
-        if (SyclCollector::Instance().Enabled()) {
-          sycl_data_mview.cid_ = command->corr_id_;
-        }
-#endif
-      }
+    // A GPU operation (kernel or memory) has the ID of the Level Zero call that appends it. Other
+    // commands get their ID later (PostAppendKernelCommandCommon, the barrier callbacks).
+    if (command->props.type == KernelCommandType::kKernel ||
+        command->props.type == KernelCommandType::kMemory) {
+      command->corr_id_ = CurrentZeCallCid();
     }
     ze_instance_data.corr_id = command->corr_id_;
     SPDLOG_TRACE("\tcontext: {}, device: {}", static_cast<const void*>(context),
@@ -3922,12 +3905,9 @@ class ZeCollector {
     ze_instance_data.timestamp_host = host_timestamp;
     ze_instance_data.timestamp_device = device_timestamp;
 
-    // Correlation between urEnqueueGraphExp and graph commands.
-#if defined(PTI_TRACE_SYCL)
-    const uint64_t graph_cid = sycl_data_kview.cid_ ? sycl_data_kview.cid_ : sycl_data_mview.cid_;
-#else
-    const uint64_t graph_cid = 0;
-#endif
+    // The GPU operations of the Graph execution have the ID of the Level Zero call that appends
+    // the Graph (as for a single append, PrepareToAppendKernelCommand)
+    const uint64_t graph_cid = CurrentZeCallCid();
     *params->phGraph = graph_info->execution.instrumented_executable_graph;
     *params->phSignalEvent = completion_event;
     SPDLOG_TRACE(

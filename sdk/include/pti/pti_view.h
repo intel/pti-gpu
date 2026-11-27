@@ -13,6 +13,7 @@
 #include "pti/pti_driver_levelzero_api_ids.h"
 #include "pti/pti_export.h"
 #include "pti/pti_runtime_sycl_api_ids.h"
+#include "pti/pti_sycl_api_ids.h"
 
 /* clang-format off */
 #if defined(__cplusplus)
@@ -44,6 +45,9 @@ typedef enum _pti_view_kind {
   PTI_VIEW_DEVICE_GPU_MEM_COPY_P2P = 10,     //!< Peer to Peer Memory copies between Devices.
   PTI_VIEW_DEVICE_SYNCHRONIZATION = 11,      //!< Synchronization operations on host and GPU.
   PTI_VIEW_COMMUNICATION = 12,               //!< Communication records via oneCCL. Only for Linux.
+  PTI_VIEW_SYCL_API = 13,                    //!< SYCL host operations (submit, wait, barrier, host task).
+                                             //!< Record: pti_view_record_api, _api_group PTI_API_GROUP_SYCL,
+                                             //!< _api_id from pti_api_id_sycl (pti_sycl_api_ids.h).
   PTI_VIEW_KIND_FORCE_UINT32 = 0x7fffffff
 } pti_view_kind;
 

@@ -15,6 +15,7 @@
 #include <map>
 #include <stack>
 #include <string>
+#include <vector>
 
 #include "pti/pti_view.h"
 #include "pti_memory_route.h"
@@ -153,6 +154,167 @@ struct OverheadKeyCompare {
 
 inline thread_local ZeKernelCommandExecutionRecord sycl_data_mview;
 inline thread_local ZeKernelCommandExecutionRecord sycl_data_kview;
+
+// Correlation IDs (PTI-592), "bottom-up":
+// - Each Level Zero call has its own ID. The GPU operations that it submits (kernels, memory copies
+//   and fills, a Graph execution) and its synchronization records have the same ID.
+// - A record of an upper level (a SYCL operation, a Unified Runtime call) takes the ID of a Level
+//   Zero operation inside it, in this priority (ZeOperationPriority):
+//   1. the first call that submits a kernel, a memory copy or a memory fill (or a Graph, or
+//      command lists);
+//   2. else the first host synchronization (zeEventHostSynchronize,
+//   zeCommandListHostSynchronize...);
+//   3. else the first GPU-side synchronization (barrier, wait on events, signal or reset event,
+//      external semaphore);
+//   4. else the first other append (prefetch, memory advice, kernel timestamps, host function);
+//   5. else the ID of the first upper call inside it (a UR call in a SYCL operation).
+// - An upper call with none of these inside takes the ID that a call around it already has (a UR
+//   call in a SYCL operation that has an ID). Else it makes its own ID at its end, and gives it to
+//   the calls around it (priority 5). So a SYCL operation and its UR calls with no Level Zero
+//   operation share 1 ID.
+// So the Level Zero and GPU IDs do not depend on the enabled views.
+
+// Priority of a Level Zero call as the source of the ID of the upper call around it (1 is the
+// highest). kNone: the call is not a Level Zero operation.
+enum class ZeOperationPriority : uint8_t {
+  kNone = 0,
+  kGpuOperation = 1,
+  kSynchronization = 2,
+  kGpuSynchronization = 3,
+  kOtherAppend = 4,
+  kUpperCall = 5,
+};
+
+// Own correlation ID of the traced Level Zero call that runs on this thread, 0 when none runs. The
+// enter callback sets it, the GPU operations of the call use it, and the exit callback reports it.
+// 1 variable is enough: traced Level Zero calls do not nest on a thread. The Level Zero tracing
+// layer (ZE_HANDLE_TRACER_RECURSION, source/layers/tracing/tracing_imp.h of the loader) calls the
+// driver directly, with no callbacks, for a Level Zero call made during a traced call, for
+// example by the PTI callbacks.
+inline thread_local uint32_t ze_call_cid = 0;
+
+// The correlation ID of the Level Zero call of this thread, or a new ID when none runs
+inline uint32_t CurrentZeCallCid() {
+  return (ze_call_cid != 0) ? ze_call_cid : UniCorrId::GetUniCorrId();
+}
+
+// An open upper call on this thread: a SYCL operation or a Unified Runtime call
+struct ApiFrame {
+  bool sycl = false;  // a SYCL operation (else a UR call)
+  uint32_t cid = 0;   // ID taken from a Level Zero operation inside, 0 for none
+  ZeOperationPriority priority = ZeOperationPriority::kNone;  // priority of the source of cid
+};
+
+// A stack with a fixed capacity and no destructor. PTI callbacks can still run on a thread after
+// its thread_local objects with destructors are destroyed (at process exit, the SYCL runtime
+// releases its queues and programs after the main thread's thread_local objects are gone). A
+// thread_local std::vector would then be written after its destruction and damage the heap. This
+// stack has trivial storage, so it stays usable. When it is full, push_back() only counts the
+// extra entries, and pop_back() removes them first, so push and pop stay balanced.
+template <typename T, size_t kCapacity>
+struct FixedStack {
+  T items[kCapacity];
+  size_t size = 0;
+  size_t overflow = 0;  // entries that did not fit
+
+  bool Empty() const { return size == 0 && overflow == 0; }
+  // The innermost stored entry; valid only when Stored() is true
+  T& Back() { return items[size - 1]; }
+  bool Stored() const { return size > 0 && overflow == 0; }
+  bool PushBack(const T& item) {
+    if (size == kCapacity) {
+      ++overflow;
+      return false;
+    }
+    items[size++] = item;
+    return true;
+  }
+  // Removes the innermost entry. Returns false for an entry that did not fit (nothing in *item).
+  bool PopBack(T* item) {
+    if (overflow > 0) {
+      --overflow;
+      return false;
+    }
+    if (size == 0) {
+      return false;
+    }
+    *item = items[--size];
+    return true;
+  }
+  void Clear() { size = overflow = 0; }
+};
+
+// The open upper calls of this thread, innermost last. Only SYCL operations and UR calls are
+// frames; Level Zero calls are not (they never nest, see ze_call_cid). Measured depth: at most 2,
+// a UR call inside a SYCL operation (PyTorch, a GEMM sample, and SYCL calls inside a host task:
+// the host task span is on the thread that submits it, and the lambda runs on a worker thread with
+// no span around it). A deeper stack gives a warning (PushApiFrame).
+inline constexpr size_t kMaxExpectedApiFrames = 2;
+inline constexpr size_t kApiFrameCapacity = 8;
+inline thread_local FixedStack<ApiFrame, kApiFrameCapacity> api_frames;
+
+// A deeper stack than kMaxExpectedApiFrames is not expected: end points of SYCL or UR calls were
+// probably lost (for example tracing was disabled inside a call), and the correlation IDs of the
+// SYCL and UR records of this thread can be wrong. PTI warns 1 time for each thread.
+inline thread_local bool api_frames_depth_warned = false;
+
+inline void PushApiFrame(bool sycl) {
+  const size_t depth = api_frames.size + api_frames.overflow;
+  if (depth >= kMaxExpectedApiFrames && !api_frames_depth_warned) {
+    api_frames_depth_warned = true;
+    SPDLOG_WARN(
+        "{} open SYCL/UR calls on this thread, more than the expected {}: end points were probably "
+        "lost; SYCL and UR correlation IDs of this thread can be wrong",
+        depth + 1, kMaxExpectedApiFrames);
+  }
+  api_frames.PushBack({sycl, 0, ZeOperationPriority::kNone});
+}
+
+inline void AdoptOperationCid(uint32_t cid, ZeOperationPriority priority);
+
+// Closes the innermost upper call and returns its correlation ID: the ID that it took from a
+// Level Zero operation, or a new ID. A new ID goes to the calls around it (priority 5), so a SYCL
+// operation and its UR call share the ID also with no Level Zero operation inside.
+inline uint32_t PopApiFrame() {
+  ApiFrame frame{};
+  const bool stored = api_frames.PopBack(&frame);
+  uint32_t cid = stored ? frame.cid : 0;
+  if (cid == 0 && api_frames.overflow == 0) {
+    for (size_t i = api_frames.size; i > 0 && cid == 0; --i) {
+      cid = api_frames.items[i - 1].cid;
+      if (api_frames.items[i - 1].sycl) {
+        break;
+      }
+    }
+  }
+  if (cid == 0) {
+    cid = UniCorrId::GetUniCorrId();
+    if (stored) {
+      AdoptOperationCid(cid, ZeOperationPriority::kUpperCall);
+    }
+  }
+  return cid;
+}
+
+// A Level Zero operation with this ID runs: the innermost upper call takes the ID, and so do the
+// calls around it, up to and including the innermost SYCL operation. The first operation of a
+// priority wins; an operation of a higher priority replaces an ID of a lower priority. Nothing is
+// adopted while the innermost calls did not fit in the stack.
+inline void AdoptOperationCid(uint32_t cid, ZeOperationPriority priority) {
+  if (api_frames.overflow > 0) {
+    return;
+  }
+  for (size_t i = api_frames.size; i > 0; --i) {
+    ApiFrame& frame = api_frames.items[i - 1];
+    if (frame.priority == ZeOperationPriority::kNone || priority < frame.priority) {
+      frame.cid = cid;
+      frame.priority = priority;
+    }
+    if (frame.sycl) {
+      break;
+    }
+  }
+}
 
 typedef std::map<ExternalCorrIdKey, std::stack<pti_view_record_external_correlation>,
                  ExternalKeyCompare>

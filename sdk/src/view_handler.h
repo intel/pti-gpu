@@ -73,6 +73,7 @@ inline void ZeApiCallsCallback(void* data, ZeKernelCommandExecutionRecord& rec);
 inline void CommunicationEvent(void* data, CommunicationRecord& rec);
 
 inline void SyclRuntimeViewCallback(void* data, ZeKernelCommandExecutionRecord& rec);
+inline void SyclApiViewCallback(void* data, ZeKernelCommandExecutionRecord& rec);
 inline void OverheadCollectionCallback(void* data, ZeKernelCommandExecutionRecord& rec);
 
 inline void GetDeviceId(char* buf, const ze_pci_ext_properties_t& pci_prop_);
@@ -116,8 +117,6 @@ inline static constexpr std::array kPtiClassLzGpuOpsCoreApis{
     pti_api_id_driver_levelzero::zeCommandListAppendGraphExt_id,
     pti_api_id_driver_levelzero::zeCommandQueueExecuteCommandLists_id,
 };
-
-inline constexpr size_t kPtiViewKindCount = 13;
 
 template <typename T, typename M>
 inline void EnableAllIndividualApis(M& mtx, T& map) {
@@ -479,6 +478,7 @@ struct PtiViewRecordHandler {
       if (GetApiViewState(pti_view_kind::PTI_VIEW_RUNTIME_API) == false) {
         SyclCollector::Instance().SetCallback(SyclRuntimeViewCallback);
         EnableAllRuntimeApisWithoutGranularity();
+        SyclCollector::Instance().SetRuntimeApiEnabled(true);
         SyclCollector::Instance().EnableTracing();
         collection_enabled = true;
       }
@@ -487,6 +487,25 @@ struct PtiViewRecordHandler {
           "Sycl tracing activated, but the library has not been compiled with "
           "-DPTI_TRACE_SYCL");
       return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+#endif
+    }
+
+    if (type == pti_view_kind::PTI_VIEW_SYCL_API) {
+#if !defined(PTI_TRACE_SYCL)
+      SPDLOG_DEBUG("PTI_VIEW_SYCL_API needs a library compiled with -DPTI_TRACE_SYCL");
+      return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+#endif
+#if defined(PTI_TRACE_SYCL)
+      if (GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API) == false) {
+        // SyclRuntimeViewCallback ends the UR calls of the collector. It makes records only when
+        // PTI_VIEW_RUNTIME_API is on.
+        SyclCollector::Instance().SetCallback(SyclRuntimeViewCallback);
+        SyclCollector::Instance().SetSyclApiCallback(SyclApiViewCallback);
+        SyclCollector::Instance().SetSyclApiEnabled(true);
+        SyclCollector::Instance().SetRuntimeApiEnabled(true);
+        SyclCollector::Instance().EnableTracing();
+        collection_enabled = true;
+      }
 #endif
     }
 
@@ -567,7 +586,21 @@ struct PtiViewRecordHandler {
 
     if (type == pti_view_kind::PTI_VIEW_RUNTIME_API) {
 #if defined(PTI_TRACE_SYCL)
-      SyclCollector::Instance().DisableTracing();
+      // The collector stays on for PTI_VIEW_SYCL_API
+      SyclCollector::Instance().SetRuntimeApiEnabled(
+          GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API));
+      if (!GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API)) {
+        SyclCollector::Instance().DisableTracing();
+      }
+#endif
+    }
+    if (type == pti_view_kind::PTI_VIEW_SYCL_API) {
+#if defined(PTI_TRACE_SYCL)
+      SyclCollector::Instance().SetSyclApiEnabled(false);
+      if (!GetApiViewState(pti_view_kind::PTI_VIEW_RUNTIME_API)) {
+        SyclCollector::Instance().SetRuntimeApiEnabled(false);
+        SyclCollector::Instance().DisableTracing();
+      }
 #endif
     }
 #if defined(PTI_CCL_ITT_COMPILE)
@@ -1010,7 +1043,32 @@ inline void GetDeviceId(char* buf, const ze_pci_ext_properties_t& pci_prop_) {
                 pci_prop_.address.bus, pci_prop_.address.device, pci_prop_.address.function);
 }
 
+// The correlation IDs that got external correlation records last on this thread. The SYCL, UR and
+// Level Zero records of 1 operation can share 1 ID (see unikernel.h), and each of them asks for the
+// external correlation records of that ID: only the first one makes them. The records of 1
+// operation come on the same thread within a short time, so a small ring is enough. A plain array:
+// thread_local state that PTI callbacks write must have no destructor.
+inline constexpr size_t kRecentExternalMappedIds = 16;
+inline thread_local uint32_t recent_external_mapped_ids[kRecentExternalMappedIds] = {};
+inline thread_local size_t recent_external_mapped_next = 0;
+
+// True when the external correlation records of this ID were made already on this thread; else
+// remembers the ID and returns false
+inline bool ExternalCorrelationAlreadyMapped(uint32_t cid) {
+  for (uint32_t id : recent_external_mapped_ids) {
+    if (id == cid) {
+      return true;
+    }
+  }
+  recent_external_mapped_ids[recent_external_mapped_next] = cid;
+  recent_external_mapped_next = (recent_external_mapped_next + 1) % kRecentExternalMappedIds;
+  return false;
+}
+
 inline void GenerateExternalCorrelationRecords(const ZeKernelCommandExecutionRecord& rec) {
+  if (rec.cid_ != 0 && ExternalCorrelationAlreadyMapped(rec.cid_)) {
+    return;  // keep the deferred-erase stacks for the next operation
+  }
   // Process active external correlation stacks
   for (const auto& kv : thread_local_map_ext_corrid_vectors) {
     const auto& stack = kv.second;
@@ -1192,6 +1250,29 @@ inline void SyclRuntimeEvent(void* /*data*/, const ZeKernelCommandExecutionRecor
   Instance().InsertRecord(record, record._thread_id);
 }
 
+inline void SyclApiEvent(const ZeKernelCommandExecutionRecord& rec) {
+  pti_view_record_api record{};
+  record._view_kind._view_kind = pti_view_kind::PTI_VIEW_SYCL_API;
+  record._api_group = pti_api_group_id::PTI_API_GROUP_SYCL;
+
+  int64_t ts_shift = Instance().GetTimeShift();
+
+  // Always: the UR record of the same operation can be filtered out, or have another ID. A second
+  // request for the same ID makes no records (ExternalCorrelationAlreadyMapped).
+  if (external_collection_enabled) {
+    GenerateExternalCorrelationRecords(rec);
+  }
+
+  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
+  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
+  record._thread_id = rec.tid_;
+  record._process_id = rec.pid_;
+  record._correlation_id = rec.cid_;
+  record._api_id = rec.callback_id_;
+  record._return_code = 0;
+  Instance().InsertRecord(record, record._thread_id);
+}
+
 inline void CommonSynchEvent(pti_view_record_synchronization& record,
                              const ZeKernelCommandExecutionRecord& rec) {
   int64_t ts_shift = Instance().GetTimeShift();
@@ -1344,6 +1425,12 @@ inline void ZeDriverEvent(void* /*data*/, const ZeKernelCommandExecutionRecord& 
 inline void SyclRuntimeViewCallback(void* data, ZeKernelCommandExecutionRecord& rec) {
   if (GetApiViewState(pti_view_kind::PTI_VIEW_RUNTIME_API)) {
     SyclRuntimeEvent(data, rec);
+  }
+}
+
+inline void SyclApiViewCallback(void* /*data*/, ZeKernelCommandExecutionRecord& rec) {
+  if (GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API)) {
+    SyclApiEvent(rec);
   }
 }
 

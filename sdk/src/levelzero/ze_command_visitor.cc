@@ -109,17 +109,13 @@ const ze_concrete_visitor_ext_desc_t* MakeVisitors(ze_api_version_t driver_versi
 template <KernelCommandType CommandType,
           typename = std::enable_if_t<CommandType != KernelCommandType::kInvalid>>
 inline void GetSyclCollectorData(ZeKernelCommand* command) {
+  if constexpr (CommandType == KernelCommandType::kKernel ||
+                CommandType == KernelCommandType::kMemory) {
+    // The GPU operation has the ID of the Level Zero call that appends it (as in
+    // ZeCollector::PrepareToAppendKernelCommand: this is the Graph visitor path)
+    command->corr_id_ = CurrentZeCallCid();
+  }
   if constexpr (CommandType == KernelCommandType::kKernel) {
-    if (sycl_data_kview.cid_) {
-      command->corr_id_ = sycl_data_kview.cid_;
-    } else {
-      command->corr_id_ = UniCorrId::GetUniCorrId();
-#if defined(PTI_TRACE_SYCL)
-      if (SyclCollector::Instance().Enabled()) {
-        sycl_data_kview.cid_ = command->corr_id_;
-      }
-#endif
-    }
     sycl_data_kview.kid_ = command->kernel_id;
     sycl_data_kview.tid_ = command->tid;
     command->sycl_node_id_ = sycl_data_kview.sycl_node_id_;
@@ -130,17 +126,6 @@ inline void GetSyclCollectorData(ZeKernelCommand* command) {
     command->source_file_name_ = sycl_data_kview.source_file_name_;
     command->source_line_number_ = sycl_data_kview.source_line_number_;
   } else if constexpr (CommandType == KernelCommandType::kMemory) {
-    if (sycl_data_mview.cid_) {
-      command->corr_id_ = sycl_data_mview.cid_;
-    } else {
-      command->corr_id_ = UniCorrId::GetUniCorrId();
-#if defined(PTI_TRACE_SYCL)
-      if (SyclCollector::Instance().Enabled()) {
-        sycl_data_mview.cid_ = command->corr_id_;
-      }
-#endif
-    }
-
     sycl_data_mview.kid_ = command->kernel_id;
     sycl_data_mview.tid_ = command->tid;
     command->sycl_node_id_ = sycl_data_mview.sycl_node_id_;

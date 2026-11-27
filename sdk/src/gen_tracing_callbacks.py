@@ -7,6 +7,7 @@
 import os
 import sys
 import bisect
+import re
 
 # Parse Level Zero Headers ####################################################
 # Extract registerable apis from 2 headers (ze_api.h, layers/zel_tracing_register_cb.h)
@@ -14,6 +15,20 @@ import bisect
 
 FILE_OPEN_PERMISSIONS = 0o600
 DEFAULT_UNIFIED_RUNTIME_PUBLIC_HEADERS = ["ur_api.h", "sycl/ur_api.h"]
+# PTI_API_ID_SYCL_START of include/pti/pti_sycl_api_ids.h (public and frozen). PTI_API_GROUP_SYCL
+# holds the Unified Runtime IDs (generated here) and the SYCL host operation IDs (above this
+# value). The UR IDs must stay below it, so that one _api_id value identifies one API.
+# read_sycl_api_id_start() sets it from the header before the generation.
+sycl_api_id_start = None
+
+
+def read_sycl_api_id_start(pti_inc_path):
+    header_path = os.path.join(pti_inc_path, "pti_sycl_api_ids.h")
+    with open(header_path) as header:
+        match = re.search(r"PTI_API_ID_SYCL_START\s*=\s*(\d+)", header.read())
+    if match is None:
+        sys.exit(f"Error: PTI_API_ID_SYCL_START not found in {header_path}")
+    return int(match.group(1))
 
 
 # https://docs.python.org/3/library/functions.html#open
@@ -374,6 +389,16 @@ def generate_api_file_portion(
                 if api_id_and_line not in sorted_api_list:
                     bisect.insort(sorted_api_list, api_id_and_line)
 
+        if category == "runtime" and api_group == "sycl":
+            for apiid, enum_line in sorted_api_list:
+                if apiid >= sycl_api_id_start:
+                    sys.exit(
+                        f"Error: the generated Unified Runtime API ID {enum_line} reaches the "
+                        f"SYCL API ID range (PTI_API_ID_SYCL_START = {sycl_api_id_start} in "
+                        "include/pti/pti_sycl_api_ids.h). Only a PTI developer can fix this: the "
+                        "SYCL IDs are public and frozen, so the UR ID generation must change."
+                    )
+
         enum_members = list()
         for func in sorted_api_list:
             # urApiFunction_v<>_id -> urApiFunction_v<>,
@@ -719,11 +744,64 @@ def get_kernel_tracing_callback(func):
 
 
 # Generate the OnEnter stub and issue forwarding call if cb exists in ze_collector.h
-def gen_enter_callback(f, func, synchronize_func_list_on_enter):
+# Priority of a Level Zero call as the source of the correlation ID of the SYCL or UR call around
+# it (ZeOperationPriority in unikernel.h): 1. a call that submits a kernel, a memory copy or a
+# memory fill (km_rt_func_list), a Graph or command lists; 2. a host synchronization; 3. a
+# GPU-side synchronization (barrier, wait, signal, reset, semaphore); 4. any other append.
+LEVEL_ZERO_GPU_OPERATIONS_EXTRA = [
+    "zeCommandListAppendGraphExt",
+    "zeCommandListAppendLaunchMultipleKernelsIndirect",
+    "zeCommandListAppendImageCopyFromMemoryExt",
+    "zeCommandListAppendImageCopyToMemoryExt",
+    "zeCommandQueueExecuteCommandLists",
+    "zeCommandListImmediateAppendCommandListsExp",
+]
+LEVEL_ZERO_GPU_SYNC_OPERATIONS = [
+    "zeCommandListAppendBarrier",
+    "zeCommandListAppendMemoryRangesBarrier",
+    "zeCommandListAppendWaitOnEvents",
+    "zeCommandListAppendWaitOnEventsWithParameters",
+    "zeCommandListAppendSignalEvent",
+    "zeCommandListAppendSignalEventWithParameters",
+    "zeCommandListAppendEventReset",
+    "zeCommandListAppendWaitExternalSemaphoreExt",
+    "zeCommandListAppendSignalExternalSemaphoreExt",
+]
+LEVEL_ZERO_SYNC_OPERATIONS = [
+    "zeCommandListHostSynchronize",
+    "zeCommandQueueSynchronize",
+    "zeEventHostSynchronize",
+    "zeFenceHostSynchronize",
+]
+
+
+def get_level_zero_operation_priority(func, km_rt_func_list):
+    if func in km_rt_func_list or func in LEVEL_ZERO_GPU_OPERATIONS_EXTRA:
+        return "ZeOperationPriority::kGpuOperation"
+    if func in LEVEL_ZERO_SYNC_OPERATIONS:
+        return "ZeOperationPriority::kSynchronization"
+    if func in LEVEL_ZERO_GPU_SYNC_OPERATIONS:
+        return "ZeOperationPriority::kGpuSynchronization"
+    if (
+        func.startswith("zeCommandListAppend")
+        and func != "zeCommandListAppendWriteGlobalTimestamp"
+    ):
+        return "ZeOperationPriority::kOtherAppend"
+    return ""
+
+
+def gen_enter_callback(f, func, synchronize_func_list_on_enter, km_rt_func_list):
     f.write("  [[maybe_unused]] ZeCollector* collector =\n")
     f.write("    static_cast<ZeCollector*>(global_data);\n")
 
     f.write("  ze_instance_data.callback_id_ = " + func + "_id;\n")
+    # Each Level Zero call has its own correlation ID, made at the enter point: the GPU operations
+    # of the call take it in the enter callbacks below. A Level Zero operation gives its ID to the
+    # SYCL or UR call around it (PTI-592, see unikernel.h).
+    f.write("  ze_call_cid = UniCorrId::GetUniCorrId();\n")
+    priority = get_level_zero_operation_priority(func, km_rt_func_list)
+    if priority != "":
+        f.write("  AdoptOperationCid(ze_call_cid, " + priority + ");\n")
     if func in synchronize_func_list_on_enter:
         f.write("  std::vector<uint64_t> kids;\n")
 
@@ -780,6 +858,9 @@ def gen_exit_callback(
     f.write("  end_time_host = utils::GetTime();\n")
     f.write("  ze_instance_data.end_time_host = end_time_host;\n")
     f.write("  ze_instance_data.callback_id_ = " + func + "_id;\n")
+    # The ID that the enter callback made. A new ID only when the enter callback did not run.
+    f.write("  [[maybe_unused]] const uint32_t api_cid = CurrentZeCallCid();\n")
+    f.write("  ze_call_cid = 0;\n")
 
     cb = get_kernel_tracing_callback("OnExit" + func[2:])
 
@@ -798,7 +879,7 @@ def gen_exit_callback(
         f.write("  }\n")
 
     if func in synchronization_viewkind_api_list:
-        f.write("  uint64_t synch_corrid = UniCorrId::GetUniCorrId();\n")
+        f.write("  uint64_t synch_corrid = api_cid;\n")
 
     if cb != "":
         f.write(
@@ -867,45 +948,7 @@ def gen_exit_callback(
         f.write("       rec.start_time_ = start_time_host;\n")
         f.write("       rec.end_time_ = end_time_host;\n")
         f.write("       rec.callback_id_ = " + func + "_id;\n")
-        if func in km_rt_func_list:
-            f.write("       if (sycl_data_kview.cid_) {\n")
-            f.write("         rec.cid_ = sycl_data_kview.cid_;\n")
-            f.write("       } else if (sycl_data_mview.cid_) {\n")
-            f.write("         rec.cid_ = sycl_data_mview.cid_;\n")
-            f.write("       } else {\n")
-            f.write("          if (collector->options_.kernel_tracing) {\n")
-            f.write(
-                "           // UniCorrId was already incremented when GPU op was processed\n"
-            )
-            f.write(
-                "           // For correlation purposes PTI need to assign and report the same corr_id\n"
-            )
-            f.write("           // on the corresponding Driver API record\n")
-            f.write(
-                "           // TODO (PTI-289): ensure this works when only particular GPU ops (e.g. memory fill) requested for ptiView\n"
-            )
-            f.write(
-                "           //   this would require instead of one collector->options_.kernel_tracing option field - have several ones\n"
-            )
-            f.write("           if (ze_instance_data.corr_id != 0) {\n")
-            f.write("             rec.cid_ = ze_instance_data.corr_id;\n")
-            f.write("           } else {\n")
-            f.write("             rec.cid_ = UniCorrId::GetUniCorrId();\n")
-            f.write("           }\n")
-            f.write("          } else {\n")
-            f.write("           rec.cid_ = UniCorrId::GetUniCorrId();\n")
-            f.write("          }\n")
-            f.write("       }\n")
-        else:
-            if func in synchronization_viewkind_api_list:
-                f.write("       rec.cid_ = synch_corrid;\n")
-            else:
-                f.write("       rec.cid_ = UniCorrId::GetUniCorrId();\n")
-        if func in km_rt_func_list:
-            f.write("       sycl_data_kview.cid_ = 0;\n")
-            f.write("       sycl_data_mview.cid_ = 0;\n")
-        # f.write("    sycl_data_kview.cid_ = 0;\n")
-        # f.write("    sycl_data_mview.cid_ = 0;\n")
+        f.write("       rec.cid_ = api_cid;\n")
         f.write("       rec.pid_ = PidTidInfo::Get().pid;\n")
         f.write("       rec.tid_ = PidTidInfo::Get().tid;\n")
 
@@ -951,7 +994,7 @@ def gen_callbacks(
 
         f.write("    [[maybe_unused]]void* global_data,\n")
         f.write("    [[maybe_unused]]void** instance_user_data) {\n")
-        gen_enter_callback(f, func, synchronize_func_list_on_enter)
+        gen_enter_callback(f, func, synchronize_func_list_on_enter, km_rt_func_list)
         f.write("}\n")
         f.write("\n")
         if func in l0_apis_with_diff_return_status:
@@ -1099,6 +1142,8 @@ def main():
 
     pti_inc_path = sys.argv[4]
     ur_path = sys.argv[5]
+    global sycl_api_id_start
+    sycl_api_id_start = read_sycl_api_id_start(pti_inc_path)
 
     ur_file_path = None
     try:

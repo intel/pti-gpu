@@ -119,15 +119,16 @@ constexpr std::size_t ValidateTimestamps(T... args) {
 constexpr auto SizeOfLargestViewRecord() {
   constexpr std::array kViewSizeLookupTable{
       sizeof(pti_view_record_kernel_v2),             // PTI_VIEW_DEVICE_GPU_KERNEL
-      sizeof(pti_view_record_api),                   // PTI_VIEW_LEVEL_ZERO_CALLS
+      sizeof(pti_view_record_api),                   // PTI_VIEW_DRIVER_API
       sizeof(pti_view_record_overhead),              // PTI_VIEW_COLLECTION_OVERHEAD
-      sizeof(pti_view_record_api),                   // PTI_VIEW_SYCL_RUNTIME_CALLS
+      sizeof(pti_view_record_api),                   // PTI_VIEW_RUNTIME_API
       sizeof(pti_view_record_external_correlation),  // PTI_VIEW_EXTERNAL_CORRELATION
       sizeof(pti_view_record_memory_copy_v2),        // PTI_VIEW_DEVICE_GPU_MEM_COPY
       sizeof(pti_view_record_memory_fill_v2),        // PTI_VIEW_DEVICE_GPU_MEM_FILL
       sizeof(pti_view_record_memory_copy_p2p_v3),    // PTI_VIEW_DEVICE_GPU_MEM_COPY_P2P
       sizeof(pti_view_record_synchronization),       // PTI_VIEW_DEVICE_SYNCHRONIZATION
       sizeof(pti_view_record_comms_v2),              // PTI_VIEW_COMMUNICATION
+      sizeof(pti_view_record_api),                   // PTI_VIEW_SYCL_API
   };
   return *std::max_element(kViewSizeLookupTable.begin(), kViewSizeLookupTable.end());
 }

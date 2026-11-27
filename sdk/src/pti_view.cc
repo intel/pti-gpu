@@ -13,6 +13,7 @@
 
 #include "internal_helper.h"
 #include "pti/pti_callback.h"
+#include "sycl_api_names.h"
 #include "tracing_cb_api.gen"
 #include "view_handler.h"
 
@@ -327,9 +328,16 @@ pti_result ptiViewGetApiIdName(pti_api_group_id type, uint32_t unique_id, const 
   if (name != nullptr) {
     try {
       switch (type) {
-        case pti_api_group_id::PTI_API_GROUP_SYCL:
-          *name = pti_api_id_runtime_sycl_func_name.at(unique_id);
+        case pti_api_group_id::PTI_API_GROUP_SYCL: {
+          // SYCL host operations (PTI_VIEW_SYCL_API) first, then the Unified Runtime calls.
+          // The 2 ID sets do not overlap (UR IDs stay below PTI_API_ID_SYCL_START); an ID in
+          // neither table throws std::out_of_range, so the result is PTI_ERROR_BAD_ARGUMENT.
+          const auto sycl_name = kSyclApiNames.find(unique_id);
+          *name = (sycl_name != kSyclApiNames.end())
+                      ? sycl_name->second
+                      : pti_api_id_runtime_sycl_func_name.at(unique_id);
           break;
+        }
         case pti_api_group_id::PTI_API_GROUP_HYBRID_SYCL_LEVELZERO:
         case pti_api_group_id::PTI_API_GROUP_LEVELZERO:
           *name = pti_api_id_driver_levelzero_func_name.at(unique_id);

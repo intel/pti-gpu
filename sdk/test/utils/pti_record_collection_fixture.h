@@ -30,6 +30,8 @@ class RecordCollectionFixture : public virtual ::testing::Test {
       p2p_memcpy_records.clear();
       memfill_records.clear();
       api_records.clear();
+      sync_records.clear();
+      external_records.clear();
       const std::lock_guard<std::mutex> lock(buffers_mtx);
       buffers.clear();
     }
@@ -40,7 +42,9 @@ class RecordCollectionFixture : public virtual ::testing::Test {
     std::vector<const pti_view_record_memory_copy*> memcpy_records;
     std::vector<const pti_view_record_memory_copy_p2p*> p2p_memcpy_records;
     std::vector<const pti_view_record_memory_fill*> memfill_records;
-    std::vector<const pti_view_record_api*> api_records;
+    std::vector<const pti_view_record_api*> api_records;  // DRIVER, RUNTIME and SYCL API views
+    std::vector<const pti_view_record_synchronization*> sync_records;
+    std::vector<const pti_view_record_external_correlation*> external_records;
   };
 
   static void ProvideBuffer(unsigned char** buf, size_t* buf_size) {
@@ -85,6 +89,17 @@ class RecordCollectionFixture : public virtual ::testing::Test {
         break;
       case PTI_VIEW_DRIVER_API:
         record_storage_.api_records.push_back(reinterpret_cast<const pti_view_record_api*>(view));
+        break;
+      case PTI_VIEW_SYCL_API:
+        record_storage_.api_records.push_back(reinterpret_cast<const pti_view_record_api*>(view));
+        break;
+      case PTI_VIEW_DEVICE_SYNCHRONIZATION:
+        record_storage_.sync_records.push_back(
+            reinterpret_cast<const pti_view_record_synchronization*>(view));
+        break;
+      case PTI_VIEW_EXTERNAL_CORRELATION:
+        record_storage_.external_records.push_back(
+            reinterpret_cast<const pti_view_record_external_correlation*>(view));
         break;
       default:
         break;

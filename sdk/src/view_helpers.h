@@ -28,7 +28,7 @@ inline ViewState& ViewStateInstance() {
   return inst;
 }
 
-inline std::array<std::atomic<bool>, kSizeOfViewRecordTable> list_of_api_view_state{};
+inline std::array<std::atomic<bool>, kPtiViewKindCount> list_of_api_view_state{};
 
 inline void SetApiViewState(pti_view_kind view_kind, bool enabled) {
   if (!IsPtiViewKindValid(view_kind)) {
