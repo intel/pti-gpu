@@ -9,7 +9,7 @@
 # every execution of every round must produce its own device records, with a
 # positive duration for each kernel and no overlap on any device engine (the
 # graph is a chain of dependent commands, so nothing may run concurrently).
-# Usage (from run_test.py -e): check_graph_replays.py <output files> --cmd <vtune-lite command line>
+# Usage (from run_test.py -e): check_graph_replays.py <output files> --cmd <unitrace command line>
 
 import argparse
 import json
@@ -36,7 +36,7 @@ KERNELS = ("add_one", "multiply_two")
 
 
 def parse_workload_args(cmd):
-  # cmd is the vtune-lite command line: [vtune-lite options..., <path>/ze_graph_api, <count>, options...]
+  # cmd is the unitrace command line: [unitrace options..., <path>/ze_graph_api, <count>, options...]
   exe = next((i for i, a in enumerate(cmd)
               if os.path.basename(a) in ("ze_graph_api", "ze_graph_api.exe")), None)
   args = cmd[exe + 1:] if exe is not None else []
@@ -53,7 +53,7 @@ def record_kind(name):
 
 
 def engine_overlaps(events, ops):
-  # vtune-lite puts partially overlapping records of one engine on sibling tracks
+  # unitrace puts partially overlapping records of one engine on sibling tracks
   # (same pid and thread name, different tid), so overlaps must be checked per
   # engine, across its tracks, not per track.
   thread_names = {(e["pid"], e["tid"]): e["args"]["name"] for e in events

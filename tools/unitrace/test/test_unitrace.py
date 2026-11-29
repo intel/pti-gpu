@@ -398,7 +398,7 @@ def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_
             reason = reason[-1] if reason else ""
             print(f"{YELLOW}{test} : Skipped ({reason}){RESET}")
             if cmd == "native":
-                # The application cannot run on this platform: no vtune-lite scenarios.
+                # The application cannot run on this platform: no unitrace scenarios.
                 break
         elif result.returncode == 0:
             print(str(total_tests+sub_tests)+" : "+test+cmd+" : Passed")

@@ -275,7 +275,7 @@ class ZeEventCache {
       }
       for (auto event : it->second) {
         ze_result_t status = ZE_FUNC(zeEventDestroy)(event);
-        VTUNE_LITE_ASSERT(status == ZE_RESULT_SUCCESS);
+        UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
       }
       it = cb_free_events_.erase(it);
     }

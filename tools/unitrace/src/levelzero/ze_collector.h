@@ -2077,7 +2077,7 @@ class ZeCollector {
   // report Level Zero 1.17 and be an Intel GPU driver of at least build 40092,
   // the first build verified to work. The decision is per device: another
   // Level Zero driver on the host (e.g. an NPU driver) must not disable it.
-  // VTUNE_LITE_CounterBasedEvents=0 keeps regular events.
+  // UNITRACE_CounterBasedEvents=0 keeps regular events.
   // Must be called after EnumerateAndSetupDevices().
   std::set<ze_device_handle_t> CounterBasedEventDevices() {
     // Intel GPU driver: driverVersion is 0x01030000 + the compute-runtime build number.
@@ -2086,7 +2086,7 @@ class ZeCollector {
     constexpr uint32_t kIntelVendorId = 0x8086;
 
     std::set<ze_device_handle_t> supported;
-    if (utils::GetEnv("VTUNE_LITE_CounterBasedEvents") == "0") {
+    if (utils::GetEnv("UNITRACE_CounterBasedEvents") == "0") {
       return supported;
     }
     if (!ZE_HAVE_FUNC(zeEventCounterBasedCreate) || !ZE_HAVE_FUNC(zeDriverGetApiVersion) ||

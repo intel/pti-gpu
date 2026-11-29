@@ -20,7 +20,7 @@ from datetime import datetime
 import test_layout
 
 # Exit code of an application that cannot run on this platform; the test is
-# reported as Skipped (same value as SKIPPED_RETURN_CODE in test_vtune_lite.py).
+# reported as Skipped (same value as SKIPPED_RETURN_CODE in test_unitrace.py).
 SKIPPED_RETURN_CODE = 77
 
 def extract_test_case_output(cmake_root_path, test_case_name, scenario):
