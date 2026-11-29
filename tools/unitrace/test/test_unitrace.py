@@ -340,16 +340,18 @@ def build_test_command(test_entry, test_dir, scenario, bin_dir, output_dir, unit
             tokens.insert(2, "--skip-golden-compare")
     return [sys.executable] + tokens, extra_env
 
-# A scenario-independent check exits with this status when it cannot run here
-# (e.g. a fuzz target without clang); it is reported as Skipped.
+# A scenario-independent check, or the native run of an application, exits with
+# this status when it cannot run here (e.g. a fuzz target without clang, or a
+# driver without a required extension); it is reported as Skipped.
 SKIPPED_RETURN_CODE = 77
 
 def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_dir, total_tests, unitrace_exe=None, skip_golden_compare=False, unitrace_build_dir=None):
     """Runs one test: a run_test.py command natively and then once per scenario, any
     other command once ("check").
 
-    Each run's output goes to <logs>/<test>.<scenario>.log. A check exiting with
-    SKIPPED_RETURN_CODE is reported as Skipped with the last line it printed. If the
+    Each run's output goes to <logs>/<test>.<scenario>.log. A check, or a native run of
+    the application, exiting with SKIPPED_RETURN_CODE is reported as Skipped with the
+    last line it printed (a skipped native run also skips the scenarios). If the
     native run fails, the scenarios are not run (a driver or environment problem).
 
     Returns (sub-tests run, failed (scenario, log path) pairs, skipped).
@@ -388,13 +390,16 @@ def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_
             log_file.write(result.stdout or "")
             log_file.write(result.stderr or "")
 
-        if result.returncode == SKIPPED_RETURN_CODE and cmd == "check":
+        if result.returncode == SKIPPED_RETURN_CODE and cmd in ("check", "native"):
             skipped = True
             YELLOW = '\033[33m'
             RESET = '\033[0m'
             reason = (result.stdout or "").strip().splitlines()
             reason = reason[-1] if reason else ""
             print(f"{YELLOW}{test} : Skipped ({reason}){RESET}")
+            if cmd == "native":
+                # The application cannot run on this platform: no vtune-lite scenarios.
+                break
         elif result.returncode == 0:
             print(str(total_tests+sub_tests)+" : "+test+cmd+" : Passed")
         else:

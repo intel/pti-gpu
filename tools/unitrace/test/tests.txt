@@ -387,6 +387,37 @@ platform      = Windows
 command       = run_test.py ze_graph_api
 skip-scenario = -q
 
+# Repeated executions of a graph captured on in-order command lists with
+# counter-based fork/join events (as SYCL/PyTorch create them): every execution
+# must produce its own records (check_graph_replays.py). The _eager variants
+# append the same commands directly for every execution. vtune-lite times
+# commands on in-order immediate command lists with its own counter-based events
+# by default; the _regular_events variant forces the previous regular-event path.
+[ze_graph_api_in_order_sync_each]
+platform = Linux
+command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --sync-each --rounds 3
+scenario = --chrome-kernel-logging --output-format json
+
+[ze_graph_api_in_order_pipelined]
+platform = Linux
+command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --rounds 2
+scenario = --chrome-kernel-logging --output-format json
+
+[ze_graph_api_in_order_eager]
+platform = Linux
+command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --eager --sync-each --rounds 3
+scenario = --chrome-kernel-logging --output-format json
+
+[ze_graph_api_in_order_eager_pipelined]
+platform = Linux
+command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --eager --rounds 2
+scenario = --chrome-kernel-logging --output-format json
+
+[ze_graph_api_in_order_regular_events]
+platform = Linux
+command  = VTUNE_LITE_CounterBasedEvents=0 run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --sync-each --rounds 3
+scenario = --chrome-kernel-logging --output-format json
+
 [ze_counterbased_events]
 platform = Linux
 command  = run_test.py -e cpp_test/ze_counterbased_events/check_outfiles.py ze_counterbased_events

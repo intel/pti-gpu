@@ -19,6 +19,10 @@ from datetime import datetime
 
 import test_layout
 
+# Exit code of an application that cannot run on this platform; the test is
+# reported as Skipped (same value as SKIPPED_RETURN_CODE in test_vtune_lite.py).
+SKIPPED_RETURN_CODE = 77
+
 def extract_test_case_output(cmake_root_path, test_case_name, scenario):
     # Construct the path to the expected output file within the "gold" folder
     scenario = scenario.lstrip('-')
@@ -195,6 +199,12 @@ def run_unitrace(cmake_root_path, scenarios, test_case_name, args, extra_test_pr
             print(f"[ERROR] DRIVER/ENVIRONMENT ISSUE (NOT a unitrace problem): could not "
                   f"launch the application '{' '.join(native_command)}': {e}", file = sys.stderr)
             return 1
+        if native_result.returncode == SKIPPED_RETURN_CODE:
+            # The application reports that this platform cannot run it (e.g. a
+            # driver without a required extension): the test is skipped.
+            reason = (native_result.stdout or native_result.stderr or "").strip().splitlines()
+            print(reason[-1] if reason else "application reported skip")
+            return SKIPPED_RETURN_CODE
         if native_result.returncode != 0:
             print(f"[ERROR] DRIVER/ENVIRONMENT ISSUE (NOT a unitrace problem): the "
                   f"application failed to run on its own with return code "

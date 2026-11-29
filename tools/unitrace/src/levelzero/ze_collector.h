@@ -2020,6 +2020,7 @@ class ZeCollector {
       logger_device_timeline_ = logger_factory_->GetLogger(LOGGER_TYPE_TRACE_DEVICE_TIMELINE);
     }
     EnumerateAndSetupDevices();
+    counter_based_event_devices_ = CounterBasedEventDevices();
     InitializeKernelCommandProperties();
   }
 
@@ -2062,6 +2063,69 @@ class ZeCollector {
       kernel_command_properties_->insert({desc2.id_, std::move(desc2)});
     }
     kernel_command_properties_mutex_.unlock();
+  }
+
+  // Commands appended to in-order immediate command lists, directly or captured
+  // into a graph, are timed with counter-based events (DEVICE_TIMESTAMP |
+  // GRAPH_EXTERNAL). Their timestamps are read cheaply from the host, while
+  // regular events can live in device memory and cost microseconds per read,
+  // stalling the next submission or graph replay (UNITRACEI-256).
+  // Graph capture and GRAPH_EXTERNAL are Level Zero 1.17. Drivers built before
+  // GRAPH_EXTERNAL was honored in graphs (compute-runtime, September 2026) accept
+  // the flag but ignore it: the host then reads graph-internal events, which
+  // loses records, and some older drivers hang. So the device's driver must
+  // report Level Zero 1.17 and be an Intel GPU driver of at least build 40092,
+  // the first build verified to work. The decision is per device: another
+  // Level Zero driver on the host (e.g. an NPU driver) must not disable it.
+  // VTUNE_LITE_CounterBasedEvents=0 keeps regular events.
+  // Must be called after EnumerateAndSetupDevices().
+  std::set<ze_device_handle_t> CounterBasedEventDevices() {
+    // Intel GPU driver: driverVersion is 0x01030000 + the compute-runtime build number.
+    constexpr uint32_t kIntelGpuDriverVersionBase = 0x01030000;
+    constexpr uint32_t kMinIntelGpuDriverBuild = 40092;
+    constexpr uint32_t kIntelVendorId = 0x8086;
+
+    std::set<ze_device_handle_t> supported;
+    if (utils::GetEnv("VTUNE_LITE_CounterBasedEvents") == "0") {
+      return supported;
+    }
+    if (!ZE_HAVE_FUNC(zeEventCounterBasedCreate) || !ZE_HAVE_FUNC(zeDriverGetApiVersion) ||
+        !ZE_HAVE_FUNC(zeDriverGetProperties)) {
+      return supported;
+    }
+
+    std::map<ze_driver_handle_t, bool> driver_supported;
+    auto is_driver_supported = [&](ze_driver_handle_t driver) {
+      auto it = driver_supported.find(driver);
+      if (it != driver_supported.end()) {
+        return it->second;
+      }
+      bool ok = false;
+      ze_api_version_t version;
+      ze_driver_properties_t properties{ZE_STRUCTURE_TYPE_DRIVER_PROPERTIES};
+      if (ZE_FUNC(zeDriverGetApiVersion)(driver, &version) == ZE_RESULT_SUCCESS &&
+          static_cast<uint32_t>(version) >= static_cast<uint32_t>(ZE_MAKE_VERSION(1, 17)) &&
+          ZE_FUNC(zeDriverGetProperties)(driver, &properties) == ZE_RESULT_SUCCESS &&
+          properties.driverVersion >= kIntelGpuDriverVersionBase + kMinIntelGpuDriverBuild) {
+        ok = true;
+      }
+      driver_supported[driver] = ok;
+      return ok;
+    };
+
+    devices_mutex_.lock_shared();
+    for (auto& [device, desc] : *devices_) {
+      ze_device_properties_t props{ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES};
+      if (ZE_FUNC(zeDeviceGetProperties)(device, &props) != ZE_RESULT_SUCCESS ||
+          props.type != ZE_DEVICE_TYPE_GPU || props.vendorId != kIntelVendorId) {
+        continue;
+      }
+      if (desc.driver_ != nullptr && is_driver_supported(desc.driver_)) {
+        supported.insert(device);
+      }
+    }
+    devices_mutex_.unlock_shared();
+    return supported;
   }
 
   void EnumerateAndSetupDevices() {
@@ -3639,6 +3703,8 @@ class ZeCollector {
     ze_context_handle_t context = nullptr;
     ze_device_handle_t device = nullptr;
     bool in_order = false;
+    bool immediate = false;
+    bool implicit_scaling = false;
 
     ze_instance_data.query_ = nullptr;
     ze_instance_data.in_order_counter_event_ = nullptr;
@@ -3669,6 +3735,8 @@ class ZeCollector {
       context = it->second->context_;
       device = it->second->device_;
       in_order = it->second->in_order_;
+      immediate = it->second->immediate_;
+      implicit_scaling = it->second->implicit_scaling_;
     }
 
     collector->command_lists_mutex_.unlock_shared();
@@ -3686,15 +3754,34 @@ class ZeCollector {
       collector->CheckAndApplyForkTransition(command_list, num_wait_events, wait_events);
     }
 
+    // Commands on in-order immediate lists, whether executed directly or captured
+    // into a graph, get a counter-based event (see CounterBasedEventDevices).
+    // Such events require an in-order list. Regular command lists keep regular
+    // events, as does implicit scaling with per-tile timestamps, which needs
+    // zeEventQueryTimestampsExp.
+    bool use_counter_based_event = in_order && immediate &&
+                                   collector->counter_based_event_devices_.count(device) != 0 &&
+                                   !(implicit_scaling && collector->options_.kernels_per_tile);
+    auto get_timing_event = [&]() {
+      ze_event_handle_t event = nullptr;
+      if (use_counter_based_event) {
+        event = collector->event_cache_.GetCounterBasedEvent(context, device);
+      }
+      if (event == nullptr) {
+        event = collector->event_cache_.GetEvent(context);
+      }
+      return event;
+    };
+
     if (signal_event == nullptr) {
-      signal_event = collector->event_cache_.GetEvent(context);
+      signal_event = get_timing_event();
       UNITRACE_ASSERT(signal_event != nullptr);
     } else {
       collector->events_mutex_.lock();
       if (collector->counter_based_events_.find(signal_event) != collector->counter_based_events_.end()) {
         if (in_order) {
           ze_instance_data.in_order_counter_event_ = signal_event;
-          signal_event = collector->event_cache_.GetEvent(context);
+          signal_event = get_timing_event();
         } else {
           // This is an error that should never happen since counter based events can be
           // used only in in-order command lists.
@@ -4532,6 +4619,11 @@ class ZeCollector {
     // Track signal event for fork detection and join handling
     if (signal_event != nullptr) {
       graph->event_to_cmdlist_[signal_event] = command_list;
+    }
+    // The application's counter-based event was replaced by our timing event
+    // and is signaled after the command; other command lists wait on it.
+    if (desc->in_order_counter_event_ != nullptr) {
+      graph->event_to_cmdlist_[desc->in_order_counter_event_] = command_list;
     }
     return true;
   }
@@ -6475,6 +6567,8 @@ typedef struct _zex_kernel_register_file_size_exp_t {
   OnZeKernelFinishCallback kcallback_ = nullptr;
   OnZeFunctionFinishCallback fcallback_ = nullptr;
   bool reset_event_on_device_; // support event reset on device
+  // devices whose in-order immediate-list commands are timed with counter-based events; fixed after construction
+  std::set<ze_device_handle_t> counter_based_event_devices_;
   ZeEventCache event_cache_;
 
   zel_tracer_handle_t tracer_ = nullptr;

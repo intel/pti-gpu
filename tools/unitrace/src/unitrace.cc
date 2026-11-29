@@ -518,6 +518,10 @@ inline constexpr CliOption kCliOptions[] = {
   Opt::Value("--reset-event-on-device", nullptr, "enum", "session", "0/1",
         "Internal: reset events on device", "UNITRACE_ResetEventOnDevice", IsZeroOrOne,
         /*def=*/nullptr, /*choices=*/"0,1", /*hidden=*/true),
+  Opt::Value("--counter-based-events", nullptr, "enum", "session", "0/1",
+        "Internal: time commands on in-order immediate command lists with counter-based events (default 1)",
+        "VTUNE_LITE_CounterBasedEvents", IsZeroOrOne,
+        /*def=*/nullptr, /*choices=*/"0,1", /*hidden=*/true),
   Opt::Bool("--system-time", nullptr, "misc", "Internal: use system time", "UNITRACE_SystemTime", /*hidden=*/true),
   Opt::Action("--print-options-schema", "misc", "Print the option schema as JSON and exit", OnPrintOptionsSchema, /*hidden=*/true),
 };

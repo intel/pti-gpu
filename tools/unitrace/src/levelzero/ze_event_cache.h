@@ -46,6 +46,18 @@ class ZeEventCache {
         }
       }
     }
+    for (auto& value : cb_free_events_) {
+      for (auto event : value.second) {
+        if (ZE_FUNC(zeEventDestroy)(event) != ZE_RESULT_SUCCESS) {
+          destroyed = false;
+        }
+      }
+    }
+    for (auto& value : cb_in_use_events_) {
+      if (ZE_FUNC(zeEventDestroy)(value.first) != ZE_RESULT_SUCCESS) {
+        destroyed = false;
+      }
+    }
     if (!destroyed) {
       std::cerr << "[WARNING] Event in event cache is not destroyed" << std::endl;
     }
@@ -136,12 +148,53 @@ class ZeEventCache {
     return event;
   }
 
+  // Returns a counter-based event with device timestamps for a command on an
+  // in-order immediate list, or nullptr if it cannot be created. Unlike regular
+  // events, its timestamps can be read from the host cheaply, also after a graph
+  // replay, and it never needs a reset. GRAPH_EXTERNAL is required to query it
+  // from the host when the command is captured into a graph.
+  ze_event_handle_t GetCounterBasedEvent(ze_context_handle_t context, ze_device_handle_t device) {
+    if (context == nullptr || device == nullptr) {
+      return nullptr;
+    }
+
+    const std::lock_guard<std::shared_mutex> lock(lock_);
+
+    auto& free_events = cb_free_events_[{context, device}];
+    if (!free_events.empty()) {
+      ze_event_handle_t event = free_events.back();
+      free_events.pop_back();
+      cb_in_use_events_.insert({event, {context, device}});
+      return event;
+    }
+
+    ze_event_counter_based_desc_t desc = {
+        ZE_STRUCTURE_TYPE_EVENT_COUNTER_BASED_DESC,
+        nullptr,
+        ZE_EVENT_COUNTER_BASED_FLAG_IMMEDIATE | ZE_EVENT_COUNTER_BASED_FLAG_NON_IMMEDIATE |
+            ZE_EVENT_COUNTER_BASED_FLAG_HOST_VISIBLE | ZE_EVENT_COUNTER_BASED_FLAG_DEVICE_TIMESTAMP |
+            ZE_EVENT_COUNTER_BASED_FLAG_GRAPH_EXTERNAL,
+        ZE_EVENT_SCOPE_FLAG_HOST,
+        ZE_EVENT_SCOPE_FLAG_HOST};
+    ze_event_handle_t event = nullptr;
+    if (ZE_FUNC(zeEventCounterBasedCreate)(context, device, &desc, &event) != ZE_RESULT_SUCCESS) {
+      return nullptr;
+    }
+    cb_in_use_events_.insert({event, {context, device}});
+    return event;
+  }
+
   void ResetEvent(ze_event_handle_t event) {
     if (event == nullptr) {
       return;
     }
 
     const std::lock_guard<std::shared_mutex> lock(lock_);
+
+    // Counter-based events cannot be reset and do not need it.
+    if (cb_in_use_events_.count(event) != 0) {
+      return;
+    }
 
     auto info = event_info_map_.find(event);
     if (info != event_info_map_.end()) {
@@ -156,6 +209,13 @@ class ZeEventCache {
     }
 
     const std::lock_guard<std::shared_mutex> lock(lock_);
+
+    auto cb_in_use = cb_in_use_events_.find(event);
+    if (cb_in_use != cb_in_use_events_.end()) {
+      cb_free_events_[cb_in_use->second].push_back(event);
+      cb_in_use_events_.erase(cb_in_use);
+      return;
+    }
 
     auto info = event_info_map_.find(event);
     if (info == event_info_map_.end()) {
@@ -205,6 +265,21 @@ class ZeEventCache {
 
     const std::lock_guard<std::shared_mutex> lock(lock_);
 
+    // Free counter-based events of the context are not referenced by any
+    // command and can be destroyed. Events still in use are destroyed once
+    // they are released, or by the destructor.
+    for (auto it = cb_free_events_.begin(); it != cb_free_events_.end();) {
+      if (it->first.first != context) {
+        ++it;
+        continue;
+      }
+      for (auto event : it->second) {
+        ze_result_t status = ZE_FUNC(zeEventDestroy)(event);
+        VTUNE_LITE_ASSERT(status == ZE_RESULT_SUCCESS);
+      }
+      it = cb_free_events_.erase(it);
+    }
+
     // all events in the context should already be released
     auto result = event_map_.find(context);
     if (result != event_map_.end()) {
@@ -237,6 +312,10 @@ class ZeEventCache {
   std::map<ze_context_handle_t, std::vector<ze_event_handle_t> > event_map_;
   std::map<ze_event_handle_t, std::pair<ze_context_handle_t, uint32_t>> event_info_map_;
   std::map<ze_context_handle_t, std::vector<ze_event_pool_handle_t> > event_pools_;
+  // Counter-based timing events: free ones per (context, device), and in-use
+  // ones with the (context, device) they return to when released.
+  std::map<std::pair<ze_context_handle_t, ze_device_handle_t>, std::vector<ze_event_handle_t>> cb_free_events_;
+  std::map<ze_event_handle_t, std::pair<ze_context_handle_t, ze_device_handle_t>> cb_in_use_events_;
   std::shared_mutex lock_;
 };
 
