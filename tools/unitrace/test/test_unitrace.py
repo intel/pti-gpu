@@ -345,7 +345,27 @@ def build_test_command(test_entry, test_dir, scenario, bin_dir, output_dir, unit
 # driver without a required extension); it is reported as Skipped.
 SKIPPED_RETURN_CODE = 77
 
-def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_dir, total_tests, unitrace_exe=None, skip_golden_compare=False, unitrace_build_dir=None):
+# vtune-lite options that exist only in builds with a feature (src/vtune_lite.cc
+# compiles them out otherwise, so vtune-lite would reject them). A scenario using
+# one is reported as Skipped when the vtune-lite under test lacks the feature.
+OPTION_REQUIRES = {"--output-format": "PERFETTO"}
+
+YELLOW = '\033[33m'
+RED = '\033[31m'
+RESET = '\033[0m'  # Resets text formatting to default
+
+def scenario_missing_features(scenario, features):
+    """Build features the options of one scenario need that the vtune-lite under
+    test lacks (OPTION_REQUIRES). Empty when features is None (unknown build)."""
+    if features is None:
+        return []
+    needed = {OPTION_REQUIRES[token] for token in scenario.split() if token in OPTION_REQUIRES}
+    return sorted(needed - features)
+
+def print_skipped(seq, label, reason):
+    print(f"{YELLOW}{seq} : {label} : Skipped ({reason}){RESET}")
+
+def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_dir, seq, vtune_lite_exe=None, skip_golden_compare=False, vtune_lite_build_dir=None):
     """Runs one test: a run_test.py command natively and then once per scenario, any
     other command once ("check").
 
@@ -354,12 +374,17 @@ def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_
     last line it printed (a skipped native run also skips the scenarios). If the
     native run fails, the scenarios are not run (a driver or environment problem).
 
-    Returns (sub-tests run, failed (scenario, log path) pairs, skipped).
+    seq: the sequence number of the last result printed so far; every result line
+    (Passed, Failed or Skipped) printed here takes the next number.
+
+    Returns (results printed, passed count, failed (label, log path) pairs,
+    skipped count).
     """
     test = test_entry["name"]
     failed_options = []
-    skipped = False
-    sub_tests = 0
+    skipped = 0
+    passed = 0
+    results = 0
 
     # "native" runs the app without unitrace first, as a driver/environment
     # sanity check; if it fails, skip the unitrace scenarios (not our problem).
@@ -368,9 +393,9 @@ def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_
         run_list = ["native"] + scenarios
     else:
         run_list = ["check"]
-    native_failed = False
-    for cmd in run_list:
-        sub_tests += 1
+    for index, cmd in enumerate(run_list):
+        results += 1
+        label = f"{test} {cmd}".strip()
         command, extra_env = build_test_command(test_entry, test_dir, cmd, bin_dir, output_dir, unitrace_exe, skip_golden_compare, unitrace_build_dir)
         result = subprocess.run(command, capture_output=True, text=True,
                                 env={**os.environ, **extra_env},
@@ -390,44 +415,45 @@ def launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_
             log_file.write(result.stdout or "")
             log_file.write(result.stderr or "")
 
+        not_run = len(run_list) - index - 1
         if result.returncode == SKIPPED_RETURN_CODE and cmd in ("check", "native"):
-            skipped = True
-            YELLOW = '\033[33m'
-            RESET = '\033[0m'
             reason = (result.stdout or "").strip().splitlines()
-            reason = reason[-1] if reason else ""
-            print(f"{YELLOW}{test} : Skipped ({reason}){RESET}")
-            if cmd == "native":
+            reason = reason[-1] if reason else "exit status 77"
+            if not_run:
                 # The application cannot run on this platform: no unitrace scenarios.
+                reason += f"; {not_run} vtune-lite scenario(s) not run"
+            skipped += 1
+            print_skipped(seq + results, label, reason)
+            if cmd == "native":
                 break
         elif result.returncode == 0:
-            print(str(total_tests+sub_tests)+" : "+test+cmd+" : Passed")
+            passed += 1
+            print(f"{seq + results} : {label} : Passed")
         else:
-            native_failed = cmd == "native"
-            failed_options.append((cmd, log_file_path))
-            error_message = str(total_tests+sub_tests)+" : "+test+cmd+" : Failed"
-            RED = '\033[31m'
-            RESET = '\033[0m' # Resets text formatting to default
-            print(f"{RED}{error_message}{RESET}")
-
-        if native_failed:
-            print(f"[ERROR] '{test}' failed to run natively (driver/environment issue, "
-                  f"not a unitrace problem); skipping its unitrace scenarios.")
-            break
-    return sub_tests, failed_options, skipped
+            failed_options.append((label, log_file_path))
+            print(f"{RED}{seq + results} : {label} : Failed{RESET}")
+            if cmd == "native":
+                print(f"[ERROR] '{test}' failed to run natively (driver/environment issue, "
+                      f"not a vtune-lite problem); its {not_run} vtune-lite scenario(s) "
+                      f"were not run.")
+                break
+    return results, passed, failed_options, skipped
 
 def run_tests(test_dir, test_group, bin_dir, output_dir, test_name=None, unitrace_exe=None, skip_golden_compare=False, unitrace_build_dir=None):
     """Runs the tests of one group, as tests.txt defines them for this OS.
 
     test_name: a name or glob to run only matching tests. Tests needing a build
-    feature the unitrace under test lacks, or whose check exits with
-    SKIPPED_RETURN_CODE, are counted as Skipped. Prints a summary and, for each
-    failure, the errors of its log. Returns 1 if any test failed, else 0.
+    feature the vtune-lite under test lacks (a 'requires' feature, or an option of
+    OPTION_REQUIRES in a scenario), or whose check exits with SKIPPED_RETURN_CODE,
+    are counted as Skipped. Every result line is numbered, and the summary counts
+    the same lines: Total = Passed + Failed + Skipped. Prints the summary and, for
+    each failure, the errors of its log. Returns 1 if any test failed, else 0.
     """
     failed_test_flag = 0
     failed_options = []
-    skipped_tests = []
-    total_tests = 0
+    skipped_tests = 0
+    passed_tests = 0
+    seq = 0  # sequence number of the last result line printed
     current_os = platform.system()
 
     features = query_build_features(resolve_unitrace_exe(test_dir, unitrace_exe))
@@ -445,28 +471,40 @@ def run_tests(test_dir, test_group, bin_dir, output_dir, test_name=None, unitrac
             continue
         missing = missing_features(test, defaults, features)
         if missing:
-            skipped_tests.append(test["name"])
-            YELLOW = '\033[33m'
-            RESET = '\033[0m'
-            print(f"{YELLOW}{test['name']} : Skipped (unitrace built without "
-                  f"{' '.join(missing)}){RESET}")
+            seq += 1
+            reason = f"vtune-lite built without {' '.join(missing)}"
+            skipped_tests += 1
+            print_skipped(seq, test["name"], reason)
             continue
+        if "run_test.py" in test["command"]:
+            runnable = []
+            for scenario in scenarios:
+                scenario_missing = scenario_missing_features(scenario, features)
+                if scenario_missing:
+                    seq += 1
+                    label = f"{test['name']} {scenario}"
+                    reason = f"vtune-lite built without {' '.join(scenario_missing)}"
+                    skipped_tests += 1
+                    print_skipped(seq, label, reason)
+                else:
+                    runnable.append(scenario)
+            if scenarios and not runnable:
+                continue  # every scenario skipped: no point in the native run
+            scenarios = runnable
         test_entry = {"name": test["name"], "cmd": test["command"]}
-        total_sub_tests, tests_status, skipped = launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_dir, total_tests, unitrace_exe, skip_golden_compare, unitrace_build_dir)
-        if skipped:
-            skipped_tests.append(test["name"])
-            continue
-        total_tests += total_sub_tests
-        for test_status in tests_status:
-            failed_options.append(test_status)
+        results, passed, tests_status, skipped = launch_test_with_scenarios(test_entry, scenarios, test_dir, bin_dir, output_dir, seq, vtune_lite_exe, skip_golden_compare, vtune_lite_build_dir)
+        seq += results
+        passed_tests += passed
+        failed_options.extend(tests_status)
+        skipped_tests += skipped
     print("\n\n------------------------------------------------------------")
-    print("Total test run "+str(total_tests)+ "  Failed tests : "+str(len(failed_options))
-          + "  Skipped tests : "+str(len(skipped_tests)))
+    print(f"Total : {seq}  Passed : {passed_tests}  Failed : {len(failed_options)}"
+          f"  Skipped : {skipped_tests}")
     print("------------------------------------------------------------")
     if len(failed_options) > 0:
         print("-" * 70)
         print("\n Sub-Test Failure Report:")
-        print("{:<20} {:<50} {:<30}".format("[Unitrace Option]", "[Failed Test Log Path]", "[Error Messages]"))
+        print("{:<20} {:<50} {:<30}".format("[Test Scenario]", "[Failed Test Log Path]", "[Error Messages]"))
         print("-" * 70)
 
         failed_test_flag = 1

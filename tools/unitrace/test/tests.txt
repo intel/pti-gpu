@@ -409,26 +409,31 @@ skip-scenario = -q
 # by default; the _regular_events variant forces the previous regular-event path.
 [ze_graph_api_in_order_sync_each]
 platform = Linux
+requires = L0 PERFETTO
 command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --sync-each --rounds 3
 scenario = --chrome-kernel-logging --output-format json
 
 [ze_graph_api_in_order_pipelined]
 platform = Linux
+requires = L0 PERFETTO
 command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --rounds 2
 scenario = --chrome-kernel-logging --output-format json
 
 [ze_graph_api_in_order_eager]
 platform = Linux
+requires = L0 PERFETTO
 command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --eager --sync-each --rounds 3
 scenario = --chrome-kernel-logging --output-format json
 
 [ze_graph_api_in_order_eager_pipelined]
 platform = Linux
+requires = L0 PERFETTO
 command  = run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --eager --rounds 2
 scenario = --chrome-kernel-logging --output-format json
 
 [ze_graph_api_in_order_regular_events]
 platform = Linux
+requires = L0 PERFETTO
 command  = UNITRACE_CounterBasedEvents=0 run_test.py -e cpp_test/ze_graph_api/check_graph_replays.py ze_graph_api 20 --in-order --sync-each --rounds 3
 scenario = --chrome-kernel-logging --output-format json
 
