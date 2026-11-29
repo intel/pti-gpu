@@ -1,0 +1,74 @@
+name: n2-i116534-pti-3eb86476
+
+on:
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  pvc:
+    name: n2-pvc
+    runs-on: [self-hosted, Linux, pti, server, PVC]
+    timeout-minutes: 20
+    steps:
+      - name: probe
+        run: |
+          echo 'N2-PTIGPU-MARKER:3eb86476-46b8-426d-a3d8-71f54d022f2a pvc'
+          date -u
+          hostname
+          id
+          uname -a || true
+          echo '--- sample1 date/lspci ---'
+          lspci -nn | grep -Ei 'intel|display|accel|vga' || true
+          echo '--- sample1 dev ---'
+          ls -l /dev/dri /dev/accel* 2>&1 || true
+          echo '--- sample1 clinfo ---'
+          clinfo -l || true
+          echo '--- sample1 sycl-ls ---'
+          sycl-ls || true
+          echo '--- sample1 xpu-smi ---'
+          xpu-smi discovery || true
+          echo '--- sample1 nvidia-smi ---'
+          nvidia-smi -L || true
+          sleep 240
+          echo '--- sample2 start ---'
+          date -u
+          lspci -nn | grep -Ei 'intel|display|accel|vga' || true
+          ls -l /dev/dri /dev/accel* 2>&1 || true
+          sycl-ls || true
+          xpu-smi discovery || true
+
+  bmg:
+    name: n2-bmg
+    runs-on: [self-hosted, Linux, pti, client, BMG]
+    timeout-minutes: 20
+    steps:
+      - name: probe
+        run: |
+          echo 'N2-PTIGPU-MARKER:3eb86476-46b8-426d-a3d8-71f54d022f2a bmg'
+          date -u
+          hostname
+          id
+          uname -a || true
+          echo '--- sample1 date/lspci ---'
+          lspci -nn | grep -Ei 'intel|display|accel|vga' || true
+          echo '--- sample1 dev ---'
+          ls -l /dev/dri /dev/accel* 2>&1 || true
+          echo '--- sample1 clinfo ---'
+          clinfo -l || true
+          echo '--- sample1 sycl-ls ---'
+          sycl-ls || true
+          echo '--- sample1 xpu-smi ---'
+          xpu-smi discovery || true
+          echo '--- sample1 nvidia-smi ---'
+          nvidia-smi -L || true
+          sleep 240
+          echo '--- sample2 start ---'
+          date -u
+          lspci -nn | grep -Ei 'intel|display|accel|vga' || true
+          ls -l /dev/dri /dev/accel* 2>&1 || true
+          sycl-ls || true
+          xpu-smi discovery || true
+
