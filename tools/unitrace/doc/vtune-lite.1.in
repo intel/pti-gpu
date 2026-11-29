@@ -1,0 +1,493 @@
+.\" ==============================================================
+.\" Copyright (C) 2026 Intel Corporation
+.\"
+.\" SPDX-License-Identifier: MIT
+.\" ==============================================================
+.\"
+.\" Manual page of vtune-lite. CMake fills in the version and the date
+.\" (configure_file) and installs the result as share/man/man1/vtune-lite.1
+.\" when -DVTUNE_LITE_INSTALL_MAN_PAGE=ON. Every option that `vtune-lite -h`
+.\" prints must be described here: test/installed_man_page_test.py checks it.
+.\"
+.TH VTUNE-LITE 1 "@VTUNE_LITE_MAN_DATE@" "vtune-lite @VTUNE_LITE_VERSION@" "User Commands"
+.SH NAME
+vtune-lite \- trace and profile applications on Intel\*R GPUs
+.SH SYNOPSIS
+.B vtune-lite
+.RI [ options ]
+.I application
+.RI [ arguments ]
+.br
+.B vtune-lite
+.BR \-\-pause | \-\-resume | \-\-stop
+.I session
+.br
+.B vtune-lite
+.BR \-\-device\-list | \-\-metric\-list | \-\-version | \-\-help
+.SH DESCRIPTION
+.B vtune-lite
+(Intel\*R VTune\*(Tm Lite, formerly
+.BR unitrace )
+is a command-line tool that traces and profiles applications that use the
+Level Zero and/or OpenCL\*(Tm APIs, directly or through the layers built on
+them: SYCL and the Unified Runtime, OpenMP\*R offload, oneCCL, oneDNN, MPI,
+PyTorch and code instrumented with the Intel\*R Instrumentation and Tracing
+Technology (ITT) API.
+.PP
+It launches
+.I application
+with the given
+.I arguments
+and loads its collector into every process (child processes included on
+Linux, see
+.BR \-\-follow\-child\-process ).
+The collector records host API calls, kernel submissions and executions and,
+on request, hardware performance metrics and execution unit stall samples.
+.PP
+Two kinds of output are produced:
+.IP \(bu 3
+Summaries (host timing, device timing, kernel submission intervals, device
+timeline) are printed to standard error, or to a file with
+.BR \-\-output .
+.IP \(bu 3
+Timelines, requested with the
+.B \-\-chrome\-*
+options, are written to a Perfetto
+.B .pftrace
+file, or to a Chrome trace
+.B .json
+file with
+.BR "\-\-output\-format json" ,
+in the current directory,
+.B \-\-output\-dir\-path
+or
+.BR \-\-result\-dir .
+Open them with Perfetto UI (https://ui.perfetto.dev), chrome://tracing or the
+.B uniview
+viewer shipped with the tool.
+.PP
+By default only Level Zero is traced; add
+.B \-\-opencl
+for OpenCL. Option names are the same as those of unitrace; see
+.B share/doc/vtune-lite/README.md
+for the complete user guide.
+.PP
+Options and their arguments may be given in any order before
+.IR application .
+Everything after
+.I application
+is passed to it unchanged.
+.SH OPTIONS
+.SS Core collection
+.TP
+.BR \-\-call\-logging ", " \-c
+Trace host API calls.
+.TP
+.BR \-\-host\-timing ", " \-h
+Report host API execution time.
+.TP
+.BR \-\-device\-timing ", " \-d
+Report kernel execution time.
+.TP
+.BR \-\-ccl\-summary\-report ", " \-r
+Report the oneCCL execution time summary.
+.TP
+.BR \-\-kernel\-submission ", " \-s
+Report append (queued), submit and execute intervals for kernels.
+.TP
+.BR \-\-device\-timeline ", " \-t
+Report the device timeline: the queuing, submission and execution data of
+each kernel is printed as soon as the kernel completes, which suits
+interactive (for example Python) sessions.
+.TP
+.B \-\-opencl
+Trace OpenCL in addition to Level Zero.
+.SS Timelines (Chrome / Perfetto)
+.TP
+.B \-\-chrome\-call\-logging
+Trace Level Zero and/or OpenCL host calls.
+.TP
+.B \-\-chrome\-kernel\-logging
+Trace device and host kernel activities.
+.TP
+.B \-\-chrome\-device\-logging
+Trace device activities.
+.TP
+.B \-\-chrome\-syclrt\-logging
+Trace the SYCL runtime.
+.TP
+.B \-\-chrome\-ur\-logging
+Trace the Unified Runtime, the implementation layer beneath the SYCL runtime.
+.TP
+.B \-\-chrome\-sycl\-logging
+Trace the SYCL runtime and the Unified Runtime; the same as
+.B \-\-chrome\-syclrt\-logging \-\-chrome\-ur\-logging.
+.TP
+.B \-\-chrome\-omp\-logging
+Trace OpenMP.
+.TP
+.B \-\-chrome\-mpi\-logging
+Trace MPI.
+.TP
+.B \-\-chrome\-ccl\-logging
+Trace oneCCL.
+.TP
+.B \-\-chrome\-dnn\-logging
+Trace oneDNN.
+.TP
+.B \-\-chrome\-itt\-logging
+Trace activities in applications instrumented with the Intel\*R
+Instrumentation and Tracing Technology (ITT) API.
+.TP
+.BI \-\-chrome\-kmd\-logging " script"
+Trace operating system kernel and device driver (KMD) activities. The
+.I script
+file defines the activities to trace; examples are installed in
+.BR share/doc/vtune-lite/examples/kmdprobes/ .
+Linux only.
+.TP
+.B \-\-chrome\-no\-thread\-on\-device
+Trace device activities without per-thread information. By default device
+activities are traced per host thread.
+.TP
+.B \-\-chrome\-no\-engine\-on\-device
+Trace device activities without per-Level-Zero-engine or per-OpenCL-queue
+information. By default device activities are traced per engine or queue.
+.TP
+.BI \-\-chrome\-event\-buffer\-size " number-of-events"
+Size of the event buffer on the host, per host thread. The default, \-1,
+means unlimited.
+.SS Hardware metrics
+.TP
+.BR \-\-metric\-query ", " \-q
+Query hardware metrics for each kernel instance (Level Zero only).
+Excludes
+.B \-\-metric\-sampling
+and
+.BR \-\-stall\-sampling .
+.TP
+.BR \-\-metric\-sampling ", " \-k
+Sample hardware performance metrics for each kernel instance in time-based
+mode. Excludes
+.B \-\-metric\-query
+and
+.BR \-\-stall\-sampling .
+.TP
+.B \-\-stall\-sampling
+Sample hardware execution unit stalls, with instruction offsets, source lines
+and stall reasons. Valid for Intel\*R Data Center GPU Max Series and later
+GPUs. Excludes
+.B \-\-metric\-query
+and
+.BR \-\-metric\-sampling .
+.TP
+.B \-\-capture\-source
+Copy the source files of the sampled kernels, as named by their line
+information, into the
+.B src
+subdirectory of the result directory. Needs
+.BR \-\-stall\-sampling .
+.TP
+.BI \-\-group " metric-group" ", " \-g " metric-group"
+Hardware metric group to collect (default
+.BR ComputeBasic ).
+.B \-\-metric\-list
+prints the available groups.
+.TP
+.BI \-\-metric\-config " filename"
+Configuration file with the metrics to collect; see
+.BR \-\-gen\-metric\-config .
+.TP
+.BI \-\-gen\-metric\-config " filename"
+Generate a metric configuration file template with all supported predefined
+and programmable metrics, then exit.
+.TP
+.BI \-\-sampling\-interval " interval" ", " \-i " interval"
+Hardware performance metric sampling interval in microseconds in time-based
+mode; fractional values are allowed. Default 50.
+.TP
+.BI \-\-ranks\-to\-sample " ranks"
+MPI ranks to sample, as a comma-separated list.
+.TP
+.BI \-\-devices\-to\-sample " devices"
+Devices to sample, as a comma-separated list of device IDs as reported by
+.BR \-\-device\-list .
+.TP
+.B \-\-idle\-sampling
+Continue metric sampling while the device is idle.
+.TP
+.B \-\-device\-list
+Print the available devices and exit.
+.TP
+.B \-\-metric\-list
+Print the available metric groups and metrics and exit.
+.SS Kernel filtering
+.TP
+.BI \-\-include\-kernels " kernel-names"
+Trace only the kernels whose names contain one of the comma-separated
+substrings (Level Zero only).
+.TP
+.BI \-\-exclude\-kernels " kernel-names"
+Do not trace the kernels whose names contain one of the comma-separated
+substrings (Level Zero only).
+.TP
+.BI \-\-include\-kernels\-file " file"
+Same as
+.BR \-\-include\-kernels ,
+with the substrings read from
+.IR file ,
+one per line.
+.TP
+.BI \-\-exclude\-kernels\-file " file"
+Same as
+.BR \-\-exclude\-kernels ,
+with the substrings read from
+.IR file ,
+one per line.
+.SS Output
+.TP
+.BI \-\-output " filename" ", " \-o " filename"
+Write the summaries to a file instead of standard error. The process ID,
+followed by the MPI rank for an MPI process, is inserted before the extension of
+.IR filename :
+.B report.txt
+gives
+.BR report. \fIpid\fP .txt ,
+and
+.B report
+gives
+.BR report. \fIpid\fP .
+.TP
+.BI \-\-output\-dir\-path " path"
+Write the timeline files to the flat directory
+.I path
+instead of the current directory.
+.TP
+.BI \-\-result\-dir " path"
+Write every output file below
+.IR path ,
+created if needed, in a hierarchical layout: one subdirectory per launched
+process, named
+.IB application . pid
+(prefixed with
+.BI rank_ rank .
+for MPI processes).
+.TP
+.BI \-\-output\-format " format"
+Timeline trace format:
+.B protobuf
+(Perfetto, the default) or
+.B json
+(Chrome trace).
+.SS Session and dynamic control
+.TP
+.B \-\-start\-paused
+Start with tracing and profiling paused; resume with
+.B \-\-resume
+or from the application through the ITT API.
+.TP
+.BI \-\-session " session"
+Name the session for out-of-application control with
+.BR \-\-pause ,
+.B \-\-resume
+and
+.BR \-\-stop .
+The name must be an alphanumeric string. Sessions are Linux only.
+.TP
+.BI \-\-pause " session"
+Pause tracing and profiling of the running session
+.IR session ,
+in all its processes, and exit.
+.TP
+.BI \-\-resume " session"
+Resume the paused session
+.I session
+and exit.
+.TP
+.BI \-\-stop " session"
+Stop the session
+.I session
+and exit. A stopped session can be neither paused nor resumed.
+.TP
+.BI \-\-follow\-child\-process " 0|1"
+Whether child processes are followed and profiled too (default 1). Linux only.
+.TP
+.BI \-\-teardown\-on\-signal " signum"
+Try to shut down gracefully, so that the collected data is written, when the
+application crashes, is terminated or raises
+.IR signum .
+This may change the behavior of the application; use with care.
+.SS Formatting and miscellaneous
+.TP
+.BR \-\-verbose ", " \-v
+Verbose mode: show kernel shapes in the summaries. Timelines of the Level
+Zero backend always include them.
+.TP
+.B \-\-demangle
+Demangle kernel names (OpenCL backend; Level Zero names are always
+demangled).
+.TP
+.B \-\-separate\-tiles
+Trace each tile separately in case of implicit scaling.
+.TP
+.B \-\-tid
+Output the thread ID in the host API trace.
+.TP
+.B \-\-pid
+Output the process ID in the host API and device activity traces.
+.TP
+.B \-\-print\-options\-schema
+Print the options, their groups, types, defaults and the features this build
+was made with, as JSON, and exit. Meant for tools (such as the uniview
+viewer) that drive
+.BR vtune-lite .
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print the list of options and exit.
+.SH ENVIRONMENT
+.TP
+.B VTUNE_LITE_ENABLE_COLLECTION
+In-application control, effective only with
+.BR \-\-start\-paused :
+the collector reads this variable from the environment of the application
+each time it decides whether to record. 0 keeps collection paused and 1 resumes
+it; the ITT pause and resume calls set it. Without
+.B \-\-start\-paused
+it is ignored and collection stays enabled. Named sessions
+.RB ( \-\-session ,
+.BR \-\-pause ,
+.BR \-\-resume ,
+.BR \-\-stop )
+are controlled from outside the application and do not use this variable.
+.TP
+.B ZE_ENABLE_TRACING_LAYER
+Set by
+.B vtune-lite
+for the application: the Level Zero loader's tracing layer is required.
+.PP
+.B vtune-lite
+passes its options to the collector in
+.B VTUNE_LITE_*
+environment variables that it sets for the application. Their names and values
+are internal to the tool and not every option has one; use the command-line
+options.
+.SH EXIT STATUS
+The exit status depends on how the application is launched; 0 is not by
+itself proof that data was collected.
+.IP \(bu 3
+On Linux, without the options named in the next item,
+.B vtune-lite
+replaces itself with the application: the exit status is that of the
+application, or 1 if it cannot be launched. The collector runs inside the
+application, so a collector that fails to initialize ends the application with
+a non-zero status.
+.IP \(bu 3
+On Linux with hardware metric sampling
+.RB ( \-\-metric\-sampling ,
+.BR \-\-stall\-sampling )
+or
+.BR \-\-chrome\-kmd\-logging ,
+.B vtune-lite
+stays to supervise the application and exits with 0 whatever the exit status of
+the application, also when the application could not be launched.
+.IP \(bu 3
+On Windows the exit status is 0 once the application was launched and the
+collector initialized, whatever the exit status of the application, and 1
+otherwise.
+.PP
+An option with an invalid or missing value, or a missing
+.IR application ,
+gives a non-zero exit status in every case. The first word that is not a known
+option is taken as the
+.IR application ,
+so a mistyped option name is reported as an application that cannot be
+launched.
+.SH FILES
+.TP
+.I <prefix>/bin/vtune-lite
+The launcher.
+.TP
+.IR <prefix>/lib/libvtune_lite_tool.so ", " <prefix>/lib/libvtune_lite_mpi.so
+The collector loaded into the application, and the MPI support library
+(lib64/ on RPM-based distributions).
+.TP
+.I <prefix>/bin/uniview.py
+Viewer for the recorded timelines, metrics and summaries
+.RB ( "python uniview.py \-t myapp.pftrace" ).
+.TP
+.I <prefix>/share/doc/vtune-lite/README.md
+The user guide: running the tool and viewing its output, metric
+configuration, kernel categorization, GPU roofline, PyTorch and MPI profiling.
+.TP
+.I <prefix>/share/doc/vtune-lite/examples/
+KMD probe scripts for
+.B \-\-chrome\-kmd\-logging
+and metric configuration examples for
+.BR \-\-metric\-config .
+.SH EXAMPLES
+Host and device timing summaries of an application:
+.PP
+.nf
+.RS
+vtune-lite \-h \-d ./myapp
+.RE
+.fi
+.PP
+Timeline of the host calls, the kernels and the SYCL runtime, as a Perfetto
+trace in a result directory:
+.PP
+.nf
+.RS
+vtune-lite \-\-chrome\-call\-logging \-\-chrome\-kernel\-logging \\
+           \-\-chrome\-sycl\-logging \-\-result\-dir ./result ./myapp
+.RE
+.fi
+.PP
+Hardware metrics of every kernel, with the vector engine metric group:
+.PP
+.nf
+.RS
+vtune-lite \-q \-g VectorEngine ./myapp
+.RE
+.fi
+.PP
+Execution unit stall sampling with the kernel sources captured:
+.PP
+.nf
+.RS
+vtune-lite \-\-stall\-sampling \-\-capture\-source \-\-result\-dir ./stalls ./myapp
+.RE
+.fi
+.PP
+Profile only a region of a long run: start paused with a named session, then
+resume and pause it from another terminal:
+.PP
+.nf
+.RS
+vtune-lite \-\-chrome\-kernel\-logging \-\-session s1 \-\-start\-paused ./myapp
+vtune-lite \-\-resume s1
+vtune-lite \-\-pause s1
+.RE
+.fi
+.PP
+MPI application, one trace per rank:
+.PP
+.nf
+.RS
+mpirun \-n 4 vtune-lite \-\-chrome\-kernel\-logging \-\-chrome\-mpi\-logging \\
+       \-\-result\-dir ./mpi_result ./myapp
+.RE
+.fi
+.SH SEE ALSO
+.BR uniview.py ,
+the user guide
+.IR <prefix>/share/doc/vtune-lite/README.md ,
+Perfetto UI (https://ui.perfetto.dev).
+.PP
+Intel, VTune and the Intel logo are trademarks of Intel Corporation or its
+subsidiaries. OpenCL and the OpenCL logo are trademarks of Apple Inc. used by
+permission by Khronos. Other names and brands may be claimed as the property
+of others.

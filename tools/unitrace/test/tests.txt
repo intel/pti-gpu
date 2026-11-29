@@ -203,6 +203,15 @@ command           = installed_readme_test.py --unitrace {unitrace}
 requires          = none
 defaults-scenario = False
 
+# The vtune-lite(1) manual page as it is installed with the product
+# (-DVTUNE_LITE_INSTALL_MAN_PAGE=ON, the packaging builds): present, for this
+# version, documenting every option of -h. Skipped (77) from a build tree and
+# for an install without the page; --expect-man-page makes both a failure.
+[installed_man_page]
+command           = installed_man_page_test.py --vtune-lite {vtune_lite}
+requires          = none
+defaults-scenario = False
+
 [sanitize_path]
 command           = cpp_test/sanitize_path/check_sanitize_path.py {bin}
 requires          = none

@@ -62,6 +62,8 @@ or
 make install
 ```
 
+Packaged builds add **-DVTUNE_LITE_INSTALL_MAN_PAGE=ON** to install the `vtune-lite(1)` manual page (`doc/vtune-lite.1.in`) under `<installpath>/share/man/man1`; read it with `man -M <installpath>/share/man vtune-lite`.
+
 ### Windows
 
 ```sh
