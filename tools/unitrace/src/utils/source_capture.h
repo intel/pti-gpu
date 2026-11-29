@@ -457,7 +457,9 @@ class SourceCapture {
     out_data.clear();
     const std::string too_large =
         "larger than " + std::to_string(kMaxCapturedSourceBytes >> 20) + " MiB";
-    char buffer[64 * 1024];
+    // On the heap: 64 KiB is too much for the stack of a thread that may already be
+    // deep in the profiled application's call chain.
+    std::vector<char> buffer(64 * 1024);
 #ifdef __linux__
     // Non-blocking, so a FIFO cannot hang the open; no effect on a regular file.
     const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
@@ -473,7 +475,7 @@ class SourceCapture {
     }
     bool ok = true;
     for (;;) {
-      const ssize_t n = read(fd, buffer, sizeof(buffer));
+      const ssize_t n = read(fd, buffer.data(), buffer.size());
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -490,7 +492,7 @@ class SourceCapture {
         ok = false;
         break;
       }
-      out_data.append(buffer, static_cast<size_t>(n));
+      out_data.append(buffer.data(), static_cast<size_t>(n));
     }
     close(fd);
     return ok;
@@ -507,13 +509,13 @@ class SourceCapture {
       out_reason = "cannot read";
       return false;
     }
-    while (in.read(buffer, sizeof(buffer)) || in.gcount() > 0) {
+    while (in.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || in.gcount() > 0) {
       const size_t n = static_cast<size_t>(in.gcount());
       if (out_data.size() + n > kMaxCapturedSourceBytes) {
         out_reason = too_large;
         return false;
       }
-      out_data.append(buffer, n);
+      out_data.append(buffer.data(), n);
     }
     if (in.bad()) {
       out_reason = "cannot read";

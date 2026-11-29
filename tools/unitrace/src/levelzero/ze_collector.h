@@ -3900,9 +3900,13 @@ class ZeCollector {
       desc->index_timestamps_on_commands_completion_ = nullptr;
       desc->index_timestamps_on_event_reset_ = nullptr;
 
-      // Read the command-list state before releasing the lock
+      // Read the command-list state before releasing the lock: the map entry may be
+      // erased by another thread once the lock is gone, so it->second is not touched
+      // again until the lock is re-taken.
       bool graph_capturing = it->second->graph_capturing_;
       bool in_order = it->second->in_order_;
+      bool immediate = it->second->immediate_;
+      ze_device_handle_t device = it->second->device_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -3919,7 +3923,7 @@ class ZeCollector {
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
         desc_query->metric_query_event_ = metric_query_event;
         desc_query->metric_query_ = query;
-        desc_query->device_ = it->second->device_;
+        desc_query->device_ = device;
       }
 
       uint64_t host_timestamp = ze_instance_data.timestamp_host;
@@ -3928,7 +3932,7 @@ class ZeCollector {
       // target is re-read under the locks in StoreCommandInGraph (capture may
       // have ended since graph_capturing was read).
       if (graph_capturing && StoreCommandInGraph(command_list, desc, desc_query, host_timestamp, event_to_signal)) {
-      } else if (it->second->immediate_) {
+      } else if (immediate) {
         desc->immediate_ = true;
         desc->instance_id_ = UniKernelInstanceId::GetKernelInstanceId();
         desc->append_time_ = host_timestamp;
@@ -4036,9 +4040,13 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read the command-list state before releasing the lock
+      // Read the command-list state before releasing the lock: the map entry may be
+      // erased by another thread once the lock is gone, so it->second is not touched
+      // again until the lock is re-taken.
       bool graph_capturing = it->second->graph_capturing_;
       bool in_order = it->second->in_order_;
+      bool immediate = it->second->immediate_;
+      ze_device_handle_t device = it->second->device_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4069,7 +4077,7 @@ class ZeCollector {
         UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
         desc_query->metric_query_event_ = metric_query_event;
         desc_query->metric_query_ = query;
-        desc_query->device_ = it->second->device_;
+        desc_query->device_ = device;
       }
 
       uint64_t host_timestamp = ze_instance_data.timestamp_host;
@@ -4078,7 +4086,7 @@ class ZeCollector {
       // target is re-read under the locks in StoreCommandInGraph (capture may
       // have ended since graph_capturing was read).
       if (graph_capturing && StoreCommandInGraph(command_list, desc, desc_query, host_timestamp, event_to_signal)) {
-      } else if (it->second->immediate_) {
+      } else if (immediate) {
         desc->immediate_ = true;
         desc->instance_id_ = UniKernelInstanceId::GetKernelInstanceId();
         desc->append_time_ = host_timestamp;
@@ -4171,9 +4179,12 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read the command-list state before releasing the lock
+      // Read the command-list state before releasing the lock: the map entry may be
+      // erased by another thread once the lock is gone, so it->second is not touched
+      // again until the lock is re-taken.
       bool graph_capturing = it->second->graph_capturing_;
       bool in_order = it->second->in_order_;
+      bool immediate = it->second->immediate_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4212,7 +4223,7 @@ class ZeCollector {
       // target is re-read under the locks in StoreCommandInGraph (capture may
       // have ended since graph_capturing was read).
       if (graph_capturing && StoreCommandInGraph(command_list, desc, desc_query, host_timestamp, event_to_signal)) {
-      } else if (it->second->immediate_) {
+      } else if (immediate) {
         desc->immediate_ = true;
         desc->instance_id_ = UniKernelInstanceId::GetKernelInstanceId();
         desc->append_time_ = host_timestamp;
@@ -4306,9 +4317,12 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read the command-list state before releasing the lock
+      // Read the command-list state before releasing the lock: the map entry may be
+      // erased by another thread once the lock is gone, so it->second is not touched
+      // again until the lock is re-taken.
       bool graph_capturing = it->second->graph_capturing_;
       bool in_order = it->second->in_order_;
+      bool immediate = it->second->immediate_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4349,7 +4363,7 @@ class ZeCollector {
       // target is re-read under the locks in StoreCommandInGraph (capture may
       // have ended since graph_capturing was read).
       if (graph_capturing && StoreCommandInGraph(command_list, desc, desc_query, host_timestamp, event_to_signal)) {
-      } else if (it->second->immediate_) {
+      } else if (immediate) {
         desc->immediate_ = true;
         desc->instance_id_ = UniKernelInstanceId::GetKernelInstanceId();
         desc->append_time_ = host_timestamp;
@@ -4429,9 +4443,12 @@ class ZeCollector {
       desc->device_ = it->second->device_;
       ze_context_handle_t context = it->second->context_;
 
-      // Read the command-list state before releasing the lock
+      // Read the command-list state before releasing the lock: the map entry may be
+      // erased by another thread once the lock is gone, so it->second is not touched
+      // again until the lock is re-taken.
       bool graph_capturing = it->second->graph_capturing_;
       bool in_order = it->second->in_order_;
+      bool immediate = it->second->immediate_;
 
       command_lists_mutex_.unlock_shared();
 
@@ -4472,7 +4489,7 @@ class ZeCollector {
       // target is re-read under the locks in StoreCommandInGraph (capture may
       // have ended since graph_capturing was read).
       if (graph_capturing && StoreCommandInGraph(command_list, desc, desc_query, host_timestamp, event_to_signal)) {
-      } else if (it->second->immediate_) {
+      } else if (immediate) {
         desc->immediate_ = true;
         desc->instance_id_ = UniKernelInstanceId::GetKernelInstanceId();
         desc->append_time_ = host_timestamp;
