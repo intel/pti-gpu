@@ -41,7 +41,7 @@ other users. Its inputs are:
 2. **Environment variables.** The collector treats them as untrusted because
    the profiled process can change them. Most numeric values use the strict
    helpers (`ParseDeviceIndex`, `ParseChromeEventBufferSize`,
-   `ParseTimestampResyncInterval`, `VTUNE_LITE_TeardownOnSignal` via `ToInt`)
+   `ParseTimestampResyncInterval`, `UNITRACE_TeardownOnSignal` via `ToInt`)
    and fall back to the documented
    default, or report an error, on any failure. Exception:
    `UNITRACE_SamplingInterval` is parsed with `std::stod` inside `try`, so a

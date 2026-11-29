@@ -195,11 +195,11 @@ inline bool ParseChromeEventBufferSize(const std::string& value, int& out) {
 constexpr uint32_t kDefaultTimestampResyncIntervalUs = 10000;
 constexpr uint32_t kMaxTimestampResyncIntervalUs = 1000000;
 
-// Parses VTUNE_LITE_TimestampResyncInterval.
+// Parses UNITRACE_TimestampResyncInterval.
 //   value  the variable's value, in microseconds
 //   out    receives the interval in nanoseconds: 10 ms if value is empty
 // Returns false, with out set to 10 ms, if value is not decimal digits or is
-// above 1 s. The collector cannot report the error to vtune-lite, so it warns and
+// above 1 s. The collector cannot report the error to unitrace, so it warns and
 // uses the default.
 inline bool ParseTimestampResyncInterval(const std::string& value, uint64_t& out) {
   out = uint64_t(kDefaultTimestampResyncIntervalUs) * 1000;

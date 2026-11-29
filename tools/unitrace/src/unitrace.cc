@@ -369,7 +369,7 @@ inline constexpr CliOption kCliOptions[] = {
   Opt::Value("--timestamp-resync-interval", nullptr, "int", "core", "interval",
         "Query the device timestamp from the driver at most once per <interval> us per thread and device, "
         "and extrapolate it in between (Level Zero only; default is 10000 us, 0 queries on every submission)",
-        "VTUNE_LITE_TimestampResyncInterval", IsTimestampResyncInterval, "10000"),
+        "UNITRACE_TimestampResyncInterval", IsTimestampResyncInterval, "10000"),
 #endif /* BUILD_WITH_L0 */
 #if BUILD_WITH_OPENCL
   Opt::Bool("--opencl", nullptr, "core", "Trace OpenCL", "UNITRACE_OpenCLTracing"),

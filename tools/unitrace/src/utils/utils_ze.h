@@ -501,7 +501,7 @@ static_assert(std::is_trivially_destructible<ZeTimestampExtrapolator<ZeTimestamp
 inline void GetExtrapolatedDeviceTimestamps(ze_device_handle_t device, uint64_t& host_timestamp, uint64_t& device_timestamp) {
   static thread_local ZeTimestampExtrapolator<ZeTimestampPlatform> extrapolator;
   ze_result_t status = extrapolator.GetGlobalTimestamps(device, host_timestamp, device_timestamp);
-  VTUNE_LITE_ASSERT(status == ZE_RESULT_SUCCESS);
+  UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
 }
 
 // TODO: use zeMetricGetGlobalTimestamps

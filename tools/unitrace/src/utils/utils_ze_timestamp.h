@@ -7,8 +7,8 @@
 // Device timestamp extrapolation for Level Zero submissions. Depends only on the Level Zero
 // headers, so it can be unit tested without the loader (test/cpp_test/timestamp_anchor).
 
-#ifndef VTUNE_LITE_UTILS_ZE_TIMESTAMP_H_
-#define VTUNE_LITE_UTILS_ZE_TIMESTAMP_H_
+#ifndef UNITRACE_UTILS_ZE_TIMESTAMP_H_
+#define UNITRACE_UTILS_ZE_TIMESTAMP_H_
 
 #include <algorithm>
 #include <atomic>
@@ -25,7 +25,7 @@
 // zeDeviceGetGlobalTimestamps() is a kernel driver query (on xe it force-wakes the GT and reads MMIO)
 // that costs >10 us. Submissions only need a host/device timestamp pair in the same time base, so each
 // thread keeps a per-device anchor and extrapolates the device time from the host clock, re-anchoring
-// every VTUNE_LITE_TimestampResyncInterval microseconds (0 queries the driver on every call).
+// every UNITRACE_TimestampResyncInterval microseconds (0 queries the driver on every call).
 struct ZeTimestampAnchor {
   ze_device_handle_t device_;
   uint64_t host_time_;          // in ns
@@ -70,9 +70,9 @@ constexpr uint64_t kMinTimestampRateIntervalNs = 1000000;
 inline uint64_t GetTimestampResyncInterval() {
   static const uint64_t interval = [] {
     uint64_t ns = 0;
-    std::string env = utils::GetEnv("VTUNE_LITE_TimestampResyncInterval");
+    std::string env = utils::GetEnv("UNITRACE_TimestampResyncInterval");
     if (!ParseTimestampResyncInterval(env, ns)) {
-      std::cerr << "[WARNING] Invalid VTUNE_LITE_TimestampResyncInterval " << env << ": expected 0 to "
+      std::cerr << "[WARNING] Invalid UNITRACE_TimestampResyncInterval " << env << ": expected 0 to "
                 << kMaxTimestampResyncIntervalUs << " microseconds, using " << kDefaultTimestampResyncIntervalUs << std::endl;
     }
     return ns;
@@ -284,4 +284,4 @@ class ZeTimestampExtrapolator {
   uint32_t count_;
 };
 
-#endif  // VTUNE_LITE_UTILS_ZE_TIMESTAMP_H_
+#endif  // UNITRACE_UTILS_ZE_TIMESTAMP_H_

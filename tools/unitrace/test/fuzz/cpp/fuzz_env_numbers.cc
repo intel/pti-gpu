@@ -10,7 +10,7 @@
 // UNITRACE_ChromeEventBufferSize from --chrome-event-buffer-size
 // (utils_host.h ParseChromeEventBufferSize(), unitrace.cc, chromelogger.h TraceBuffer) and the
 // devices to sample as the metric profiler reads them (DevicesStringToSet(),
-// ze_metrics.h) and VTUNE_LITE_TimestampResyncInterval (utils_host.h
+// ze_metrics.h) and UNITRACE_TimestampResyncInterval (utils_host.h
 // ParseTimestampResyncInterval(), utils_ze_timestamp.h). The collector runs inside the
 // application, so an exception here terminates it. Input: device index \0 buffer
 // size \0 device list \0 resync interval.
