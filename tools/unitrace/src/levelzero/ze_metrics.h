@@ -1562,15 +1562,16 @@ class ZeMetricProfiler {
         uint64_t elapsed;
 
         kstart = info.metric_start & device->device_timer_mask_;
-        kstart = static_cast<double>(kstart) * device_ns_per_cycle;
-
         kend = info.metric_end & device->device_timer_mask_;
-        kend = static_cast<double>(kend) * device_ns_per_cycle;
 
-        while (kend <= kstart) {
-          kend += static_cast<double>(device->device_timer_mask_ + 1UL) * device_ns_per_cycle;
+        if (device->device_timer_mask_ == std::numeric_limits<uint64_t>::max() || kstart < kend) {
+          elapsed = static_cast<double>(kend - kstart) * device_ns_per_cycle;
+        } else { // Timer Overflow
+          elapsed = static_cast<double>(device->device_timer_mask_ - kstart + 1 + kend) * device_ns_per_cycle;
         }
-        elapsed = kend - kstart;
+
+        kstart = static_cast<double>(kstart) * device_ns_per_cycle;
+        kend = kstart + elapsed;
 
         info.metric_start = info.metric_start & device->metric_timer_mask_;
         info.metric_start = static_cast<double>(info.metric_start) * metric_ns_per_cycle;
