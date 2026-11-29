@@ -473,6 +473,7 @@ configure_file(${PROJECT_SOURCE_DIR}/scripts/metrics/config/pvc/L1ProfileWrites.
 configure_file(${PROJECT_SOURCE_DIR}/scripts/metrics/config/pvc/L1ProfileSlmBankConflicts.txt ${CMAKE_BINARY_DIR}/scripts/metrics/config/pvc/L1ProfileSlmBankConflicts.txt COPYONLY)
 configure_file(${PROJECT_SOURCE_DIR}/scripts/metrics/config/bmg/ComputeBasic.txt ${CMAKE_BINARY_DIR}/scripts/metrics/config/bmg/ComputeBasic.txt COPYONLY)
 configure_file(${PROJECT_SOURCE_DIR}/scripts/metrics/config/bmg/MemoryProfile.txt ${CMAKE_BINARY_DIR}/scripts/metrics/config/bmg/MemoryProfile.txt COPYONLY)
+configure_file(${PROJECT_SOURCE_DIR}/scripts/metrics/config/cri/ComputeBasic.txt ${CMAKE_BINARY_DIR}/scripts/metrics/config/cri/ComputeBasic.txt COPYONLY)
 
 # Installation
 # Note: CMake will ignore not relevant DESTINATION (e.g., LIBRARY DESTINATION
