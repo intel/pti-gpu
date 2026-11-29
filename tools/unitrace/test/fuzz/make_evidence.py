@@ -66,10 +66,10 @@ INTERFACES = {
                    "the command line",
                    "src/utils/utils_host.h JsonString, src/chromelogger.h JsonNameField, "
                    "src/unitrace.cc StringifyJsonArray", "C++", "libFuzzer"),
-    "env_numbers": ("UNITRACE_DeviceId, PTI_DEVICE_ID, PTI_SUB_DEVICE_ID, --chrome-event-buffer-size, and the "
-                    "devices to sample as the metric profiler reads them",
+    "env_numbers": ("UNITRACE_DeviceId, PTI_DEVICE_ID, PTI_SUB_DEVICE_ID, --chrome-event-buffer-size, "
+                    "UNITRACE_TimestampResyncInterval, and the devices to sample as the metric profiler reads them",
                     "src/utils/utils_ze.h ParseDeviceIndex, DevicesStringToSet; src/utils/utils_host.h "
-                    "ToUint32, ParseChromeEventBufferSize", "C++", "libFuzzer"),
+                    "ToUint32, ParseChromeEventBufferSize, ParseTimestampResyncInterval", "C++", "libFuzzer"),
     "metric_samples": ("Counts returned by zetMetricGroupCalculateMultipleMetricValuesExp and the sampling "
                        "timestamps, in place of a Level Zero mock",
                        "src/levelzero/ze_metrics.h CalculatedSamplesFit, UnwrapTimestamp",

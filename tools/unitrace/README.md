@@ -204,6 +204,7 @@ The options can be one or more of the following:
 --ccl-summary-report [-r]                     Report CCL execution time summary
 --kernel-submission [-s]                      Report append (queued), submit and execute intervals for kernels
 --device-timeline [-t]                        Report device timeline
+--timestamp-resync-interval <interval>        Query the device timestamp from the driver at most once per <interval> us per thread and device, and extrapolate it in between (Level Zero only; default is 10000 us, 0 queries on every submission)
 --opencl                                      Trace OpenCL
 --chrome-omp-logging                          Trace OpenMP
 --chrome-mpi-logging                          Trace MPI
@@ -1499,6 +1500,10 @@ It is also recommended to start with device timing (**-d**) and/or host timing (
 Once a kernel is determined to be a performance bottleneck, it is time to figure out why its performance is not optimal. There can be multiple reasons why the kernel is not performant: cache misses, low occupancy, low ALU utilizations, execution unit stalls, etc. You can get answers from metric profiles using **-k"", **-q** or **--stall-sampling** option. In case of execution unit stall analysis, the **--stall-sampling** will give you instruction offsets, source lines and reasons of stalls.
 
 In an interactive, for example Python, session, the **-t** option can be very useful with the kernel queuing, submission and execution data are output immediately after each kernel completes while your session is active.
+
+### Device Profiling Overhead
+
+Host-only options (for example **-h** or **--chrome-call-logging**) add little overhead. Device options (for example **-d** or **--chrome-kernel-logging**) instrument every kernel and command submission. To keep that cost low, vtune-lite queries the device timestamp from the driver at most once every 10 ms per thread and device. In between, it extrapolates the device time from the host clock. It starts extrapolating only after two driver queries agree, and at first resyncs every millisecond, lengthening the interval as it measures the device timer rate. To change the resync interval, use **--timestamp-resync-interval** with a value in microseconds, from **0** to **1000000**. A value of **0** queries the driver on every submission, as older versions did. If the device time cannot be extrapolated reliably on a device, vtune-lite prints a warning once and queries the driver on every submission for that device.
 
 <!-- OSS-STRIP-BEGIN -->
 ## License

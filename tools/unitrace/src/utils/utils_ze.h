@@ -15,11 +15,15 @@
 #include <thread>
 #include <vector>
 #include <algorithm>
+#include <limits>
+#include <type_traits>
 
 #include <level_zero/ze_api.h>
 #include <level_zero/zet_api.h>
 #include "ze_loader.h"
 #include "utils/utils_host.h"
+#include "utils/utils_ze_timestamp.h"
+#include "unitimer.h"
 
 #include "utils/demangle.h"
 #include "logger_factory.h"
@@ -470,6 +474,36 @@ inline void GetDeviceTimestamps(
   UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
 }
 
+struct ZeTimestampPlatform {
+  static uint64_t HostTime() { return UniTimer::GetHostTimestamp(); }
+  static uint64_t ResyncInterval() { return GetTimestampResyncInterval(); }
+  static ze_result_t GlobalTimestamps(ze_device_handle_t device, uint64_t* host_timestamp, uint64_t* device_timestamp) {
+    return ZE_FUNC(zeDeviceGetGlobalTimestamps)(device, host_timestamp, device_timestamp);
+  }
+  static bool TimerProperties(ze_device_handle_t device, double& ticks_per_ns, uint64_t& mask) {
+    ze_device_properties_t props{ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES_1_2};
+    if ((ZE_FUNC(zeDeviceGetProperties)(device, &props) != ZE_RESULT_SUCCESS) || (props.timerResolution == 0)) {
+      return false;
+    }
+    ticks_per_ns = static_cast<double>(props.timerResolution) / static_cast<double>(NSEC_IN_SEC);
+    mask = (props.kernelTimestampValidBits >= 64) ? (std::numeric_limits<uint64_t>::max)() : ((1ull << props.kernelTimestampValidBits) - 1ull);
+    return true;
+  }
+};
+
+// Commands can still be appended from destructors of other thread_local objects, which may run after a
+// destructor of the extrapolator would, so it must not have one.
+static_assert(std::is_trivially_destructible<ZeTimestampExtrapolator<ZeTimestampPlatform>>::value,
+              "ZeTimestampExtrapolator must be trivially destructible");
+
+// Like GetDeviceTimestamps(), but extrapolates the device time between driver queries
+// (see ZeTimestampExtrapolator), so it is cheap enough to call on every submission.
+inline void GetExtrapolatedDeviceTimestamps(ze_device_handle_t device, uint64_t& host_timestamp, uint64_t& device_timestamp) {
+  static thread_local ZeTimestampExtrapolator<ZeTimestampPlatform> extrapolator;
+  ze_result_t status = extrapolator.GetGlobalTimestamps(device, host_timestamp, device_timestamp);
+  VTUNE_LITE_ASSERT(status == ZE_RESULT_SUCCESS);
+}
+
 // TODO: use zeMetricGetGlobalTimestamps
 inline void GetMetricTimestamps(
     ze_device_handle_t device,
@@ -581,4 +615,5 @@ inline bool ReadBackModuleNativeBinary(const std::string& path,
 
   return true;
 }
+
 #endif // PTI_UTILS_ZE_UTILS_H_

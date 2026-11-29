@@ -100,6 +100,14 @@ Report the device timeline: the queuing, submission and execution data of
 each kernel is printed as soon as the kernel completes, which suits
 interactive (for example Python) sessions.
 .TP
+.BI \-\-timestamp\-resync\-interval " interval"
+Query the device timestamp from the driver at most once per
+.I interval
+microseconds per thread and device, and extrapolate it from the host clock in
+between, which lowers the overhead of the device options. From 0 to 1000000;
+the default is 10000. 0 queries the driver on every submission. Level Zero
+only.
+.TP
 .B \-\-opencl
 Trace OpenCL in addition to Level Zero.
 .SS Timelines (Chrome / Perfetto)

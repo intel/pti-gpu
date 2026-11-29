@@ -18,6 +18,7 @@
 #include <shared_mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <cmath>
 #include <fstream>
@@ -2908,15 +2909,8 @@ class ZeCollector {
 
     uint64_t device_submit_time = (command->submit_time_device_ & device_mask);
 
-    uint64_t time_shift;
-
-    if (device_start > device_submit_time) {
-      time_shift = static_cast<double>(device_start - device_submit_time) * ns_per_cycle;
-    }
-    else {
-      // overflow
-      time_shift = static_cast<double>(device_mask - device_submit_time + 1 + device_start) * ns_per_cycle;
-    }
+    uint64_t time_shift = static_cast<double>(GetSubmitToStartTicks(device_submit_time, device_start, device_mask, ns_per_cycle,
+                                                                    GetSubmitTimeTolerance(GetTimestampResyncInterval()))) * ns_per_cycle;
 
     uint64_t duration = ComputeDuration(device_start, device_end, device_freq, device_mask, ns_per_cycle);
 
@@ -3342,10 +3336,8 @@ class ZeCollector {
 
     uint64_t host_timestamp;
     uint64_t device_timestamp;
-    ze_result_t status;
 
-    status = ZE_FUNC(zeDeviceGetGlobalTimestamps)(device, &host_timestamp, &device_timestamp);
-    UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
+    GetExtrapolatedDeviceTimestamps(device, host_timestamp, device_timestamp);
 
     for (uint32_t i = 0; i < count; i++) {
       ze_command_list_handle_t cmdlist = cmdlists[i];
@@ -3812,20 +3804,17 @@ class ZeCollector {
     uint64_t host_timestamp;
     uint64_t device_timestamp;  // in ticks
 
-    status = ZE_FUNC(zeDeviceGetGlobalTimestamps)(device, &host_timestamp, &device_timestamp);
-    UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
+    GetExtrapolatedDeviceTimestamps(device, host_timestamp, device_timestamp);
 
     ze_instance_data.timestamp_host = host_timestamp;
     ze_instance_data.timestamp_device = device_timestamp;
   }
 
   static void PrepareToAppendKernelCommand(ZeCommandList *cl) {
-    ze_result_t status;
     uint64_t host_timestamp;
     uint64_t device_timestamp;  // in ticks
 
-    status = ZE_FUNC(zeDeviceGetGlobalTimestamps)(cl->device_, &host_timestamp, &device_timestamp);
-    UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
+    GetExtrapolatedDeviceTimestamps(cl->device_, host_timestamp, device_timestamp);
 
     ze_instance_data.timestamp_host = host_timestamp;
     ze_instance_data.timestamp_device = device_timestamp;
@@ -5007,8 +4996,7 @@ class ZeCollector {
     uint64_t host_timestamp = 0;
     uint64_t device_timestamp = 0;
 
-    ze_result_t status = ZE_FUNC(zeDeviceGetGlobalTimestamps)(device, &host_timestamp, &device_timestamp);
-    UNITRACE_ASSERT(status == ZE_RESULT_SUCCESS);
+    GetExtrapolatedDeviceTimestamps(device, host_timestamp, device_timestamp);
 
     // Get graph captured commands and clone them for this execution
     graphs_mutex_.lock_shared();

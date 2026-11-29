@@ -217,6 +217,11 @@ command           = cpp_test/sanitize_path/check_sanitize_path.py {bin}
 requires          = none
 defaults-scenario = False
 
+[timestamp_anchor]
+command           = cpp_test/timestamp_anchor/check_timestamp_anchor.py {bin}
+requires          = none
+defaults-scenario = False
+
 [source_capture]
 command           = cpp_test/source_capture/check_source_capture.py {bin}
 requires          = none

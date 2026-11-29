@@ -119,6 +119,14 @@ static bool IsSignalNumber(const std::string& str) {
   return !str.empty() && IsNumericString(str) && str.find_first_not_of('0') != std::string::npos;
 }
 
+#if BUILD_WITH_L0
+// 0 to 1000000 microseconds; the collector parses it the same way.
+static bool IsTimestampResyncInterval(const std::string& str) {
+  uint64_t ns = 0;
+  return !str.empty() && ParseTimestampResyncInterval(str, ns);
+}
+#endif /* BUILD_WITH_L0 */
+
 static bool IsZeroOrOne(const std::string& str) {
   return str == "0" || str == "1";
 }
@@ -357,6 +365,12 @@ inline constexpr CliOption kCliOptions[] = {
        "Report append (queued), submit and execute intervals for kernels", "UNITRACE_KernelSubmission"),
   Opt::Bool("--device-timeline", "-t", "core", "Report device timeline", "UNITRACE_DeviceTimeline"),
 #endif /* BUILD_WITH_L0 || BUILD_WITH_OPENCL */
+#if BUILD_WITH_L0
+  Opt::Value("--timestamp-resync-interval", nullptr, "int", "core", "interval",
+        "Query the device timestamp from the driver at most once per <interval> us per thread and device, "
+        "and extrapolate it in between (Level Zero only; default is 10000 us, 0 queries on every submission)",
+        "VTUNE_LITE_TimestampResyncInterval", IsTimestampResyncInterval, "10000"),
+#endif /* BUILD_WITH_L0 */
 #if BUILD_WITH_OPENCL
   Opt::Bool("--opencl", nullptr, "core", "Trace OpenCL", "UNITRACE_OpenCLTracing"),
 #endif /* BUILD_WITH_OPENCL */
