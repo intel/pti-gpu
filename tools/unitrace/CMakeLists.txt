@@ -109,21 +109,21 @@ macro(FindHeadersPath TARGET L0_GEN_SCRIPT GEN_FILE_NAME custom_target)
 endmacro()
 
 # Get Git Commit Hash
-set(VTUNE_LITE_COMMIT_HASH "" CACHE STRING "Commit hash to embed instead of querying git (e.g. for source-archive builds)")
-if(NOT "${VTUNE_LITE_COMMIT_HASH}" STREQUAL "" AND
-   NOT "${VTUNE_LITE_COMMIT_HASH}" MATCHES "^[0-9A-Za-z._+-]+$")
-  message(FATAL_ERROR "Invalid VTUNE_LITE_COMMIT_HASH: ${VTUNE_LITE_COMMIT_HASH}")
+set(UNITRACE_COMMIT_HASH "" CACHE STRING "Commit hash to embed instead of querying git (e.g. for source-archive builds)")
+if(NOT "${UNITRACE_COMMIT_HASH}" STREQUAL "" AND
+   NOT "${UNITRACE_COMMIT_HASH}" MATCHES "^[0-9A-Za-z._+-]+$")
+  message(FATAL_ERROR "Invalid UNITRACE_COMMIT_HASH: ${UNITRACE_COMMIT_HASH}")
 endif()
-if(NOT VTUNE_LITE_COMMIT_HASH)
+if(NOT UNITRACE_COMMIT_HASH)
   find_package(Git QUIET)
-  set(_vtune_lite_git_rc 1)
+  set(_unitrace_git_rc 1)
   if(GIT_FOUND)
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
-                    RESULT_VARIABLE _vtune_lite_git_rc OUTPUT_QUIET ERROR_QUIET)
+                    RESULT_VARIABLE _unitrace_git_rc OUTPUT_QUIET ERROR_QUIET)
   endif()
-  if(NOT _vtune_lite_git_rc EQUAL 0)
+  if(NOT _unitrace_git_rc EQUAL 0)
     message(WARNING "Cannot determine git commit hash of ${PROJECT_SOURCE_DIR}; "
-                    "the version string will report \"unknown\". Set -DVTUNE_LITE_COMMIT_HASH=<hash> to override.")
+                    "the version string will report \"unknown\". Set -DUNITRACE_COMMIT_HASH=<hash> to override.")
   endif()
 endif()
 
@@ -132,7 +132,7 @@ macro(GetGitCommitHash TARGET GET_COMMIT_HASH_SCRIPT COMMIT_HASH_FILE_NAME targe
   add_custom_target(${target} ALL DEPENDS ${CMAKE_BINARY_DIR}/${COMMIT_HASH_FILE_NAME})
   add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/${COMMIT_HASH_FILE_NAME}
                      COMMAND "${Python_EXECUTABLE}" ${GET_COMMIT_HASH_SCRIPT} ${CMAKE_BINARY_DIR} ${COMMIT_HASH_FILE_NAME}
-                             "${PROJECT_SOURCE_DIR}" ${VTUNE_LITE_COMMIT_HASH}
+                             "${PROJECT_SOURCE_DIR}" ${UNITRACE_COMMIT_HASH}
                      WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
                      VERBATIM)
   add_dependencies(${TARGET} ${target})
