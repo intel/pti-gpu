@@ -4,28 +4,28 @@
 .\" SPDX-License-Identifier: MIT
 .\" ==============================================================
 .\"
-.\" Manual page of vtune-lite. CMake fills in the version and the date
-.\" (configure_file) and installs the result as share/man/man1/vtune-lite.1
-.\" when -DVTUNE_LITE_INSTALL_MAN_PAGE=ON. Every option that `vtune-lite -h`
+.\" Manual page of unitrace. CMake fills in the version and the date
+.\" (configure_file) and installs the result as share/man/man1/unitrace.1
+.\" when -DUNITRACE_INSTALL_MAN_PAGE=ON. Every option that `unitrace -h`
 .\" prints must be described here: test/installed_man_page_test.py checks it.
 .\"
-.TH VTUNE-LITE 1 "@VTUNE_LITE_MAN_DATE@" "vtune-lite @VTUNE_LITE_VERSION@" "User Commands"
+.TH UNITRACE 1 "@UNITRACE_MAN_DATE@" "unitrace @UNITRACE_VERSION@" "User Commands"
 .SH NAME
-vtune-lite \- trace and profile applications on Intel\*R GPUs
+unitrace \- trace and profile applications on Intel\*R GPUs
 .SH SYNOPSIS
-.B vtune-lite
+.B unitrace
 .RI [ options ]
 .I application
 .RI [ arguments ]
 .br
-.B vtune-lite
+.B unitrace
 .BR \-\-pause | \-\-resume | \-\-stop
 .I session
 .br
-.B vtune-lite
+.B unitrace
 .BR \-\-device\-list | \-\-metric\-list | \-\-version | \-\-help
 .SH DESCRIPTION
-.B vtune-lite
+.B unitrace
 (Intel\*R VTune\*(Tm Lite, formerly
 .BR unitrace )
 is a command-line tool that traces and profiles applications that use the
@@ -69,7 +69,7 @@ viewer shipped with the tool.
 By default only Level Zero is traced; add
 .B \-\-opencl
 for OpenCL. Option names are the same as those of unitrace; see
-.B share/doc/vtune-lite/README.md
+.B share/doc/unitrace/README.md
 for the complete user guide.
 .PP
 Options and their arguments may be given in any order before
@@ -143,7 +143,7 @@ Instrumentation and Tracing Technology (ITT) API.
 Trace operating system kernel and device driver (KMD) activities. The
 .I script
 file defines the activities to trace; examples are installed in
-.BR share/doc/vtune-lite/examples/kmdprobes/ .
+.BR share/doc/unitrace/examples/kmdprobes/ .
 Linux only.
 .TP
 .B \-\-chrome\-no\-thread\-on\-device
@@ -340,7 +340,7 @@ Output the process ID in the host API and device activity traces.
 Print the options, their groups, types, defaults and the features this build
 was made with, as JSON, and exit. Meant for tools (such as the uniview
 viewer) that drive
-.BR vtune-lite .
+.BR unitrace .
 .TP
 .B \-\-version
 Print the version and exit.
@@ -349,7 +349,7 @@ Print the version and exit.
 Print the list of options and exit.
 .SH ENVIRONMENT
 .TP
-.B VTUNE_LITE_ENABLE_COLLECTION
+.B PTI_ENABLE_COLLECTION
 In-application control, effective only with
 .BR \-\-start\-paused :
 the collector reads this variable from the environment of the application
@@ -365,12 +365,12 @@ are controlled from outside the application and do not use this variable.
 .TP
 .B ZE_ENABLE_TRACING_LAYER
 Set by
-.B vtune-lite
+.B unitrace
 for the application: the Level Zero loader's tracing layer is required.
 .PP
-.B vtune-lite
+.B unitrace
 passes its options to the collector in
-.B VTUNE_LITE_*
+.B UNITRACE_*
 environment variables that it sets for the application. Their names and values
 are internal to the tool and not every option has one; use the command-line
 options.
@@ -379,7 +379,7 @@ The exit status depends on how the application is launched; 0 is not by
 itself proof that data was collected.
 .IP \(bu 3
 On Linux, without the options named in the next item,
-.B vtune-lite
+.B unitrace
 replaces itself with the application: the exit status is that of the
 application, or 1 if it cannot be launched. The collector runs inside the
 application, so a collector that fails to initialize ends the application with
@@ -390,7 +390,7 @@ On Linux with hardware metric sampling
 .BR \-\-stall\-sampling )
 or
 .BR \-\-chrome\-kmd\-logging ,
-.B vtune-lite
+.B unitrace
 stays to supervise the application and exits with 0 whatever the exit status of
 the application, also when the application could not be launched.
 .IP \(bu 3
@@ -407,10 +407,10 @@ so a mistyped option name is reported as an application that cannot be
 launched.
 .SH FILES
 .TP
-.I <prefix>/bin/vtune-lite
+.I <prefix>/bin/unitrace
 The launcher.
 .TP
-.IR <prefix>/lib/libvtune_lite_tool.so ", " <prefix>/lib/libvtune_lite_mpi.so
+.IR <prefix>/lib/libunitrace_tool.so ", " <prefix>/lib/libunitrace_mpi.so
 The collector loaded into the application, and the MPI support library
 (lib64/ on RPM-based distributions).
 .TP
@@ -418,11 +418,11 @@ The collector loaded into the application, and the MPI support library
 Viewer for the recorded timelines, metrics and summaries
 .RB ( "python uniview.py \-t myapp.pftrace" ).
 .TP
-.I <prefix>/share/doc/vtune-lite/README.md
+.I <prefix>/share/doc/unitrace/README.md
 The user guide: running the tool and viewing its output, metric
 configuration, kernel categorization, GPU roofline, PyTorch and MPI profiling.
 .TP
-.I <prefix>/share/doc/vtune-lite/examples/
+.I <prefix>/share/doc/unitrace/examples/
 KMD probe scripts for
 .B \-\-chrome\-kmd\-logging
 and metric configuration examples for
@@ -432,7 +432,7 @@ Host and device timing summaries of an application:
 .PP
 .nf
 .RS
-vtune-lite \-h \-d ./myapp
+unitrace \-h \-d ./myapp
 .RE
 .fi
 .PP
@@ -441,7 +441,7 @@ trace in a result directory:
 .PP
 .nf
 .RS
-vtune-lite \-\-chrome\-call\-logging \-\-chrome\-kernel\-logging \\
+unitrace \-\-chrome\-call\-logging \-\-chrome\-kernel\-logging \\
            \-\-chrome\-sycl\-logging \-\-result\-dir ./result ./myapp
 .RE
 .fi
@@ -450,7 +450,7 @@ Hardware metrics of every kernel, with the vector engine metric group:
 .PP
 .nf
 .RS
-vtune-lite \-q \-g VectorEngine ./myapp
+unitrace \-q \-g VectorEngine ./myapp
 .RE
 .fi
 .PP
@@ -458,7 +458,7 @@ Execution unit stall sampling with the kernel sources captured:
 .PP
 .nf
 .RS
-vtune-lite \-\-stall\-sampling \-\-capture\-source \-\-result\-dir ./stalls ./myapp
+unitrace \-\-stall\-sampling \-\-capture\-source \-\-result\-dir ./stalls ./myapp
 .RE
 .fi
 .PP
@@ -467,9 +467,9 @@ resume and pause it from another terminal:
 .PP
 .nf
 .RS
-vtune-lite \-\-chrome\-kernel\-logging \-\-session s1 \-\-start\-paused ./myapp
-vtune-lite \-\-resume s1
-vtune-lite \-\-pause s1
+unitrace \-\-chrome\-kernel\-logging \-\-session s1 \-\-start\-paused ./myapp
+unitrace \-\-resume s1
+unitrace \-\-pause s1
 .RE
 .fi
 .PP
@@ -477,14 +477,14 @@ MPI application, one trace per rank:
 .PP
 .nf
 .RS
-mpirun \-n 4 vtune-lite \-\-chrome\-kernel\-logging \-\-chrome\-mpi\-logging \\
+mpirun \-n 4 unitrace \-\-chrome\-kernel\-logging \-\-chrome\-mpi\-logging \\
        \-\-result\-dir ./mpi_result ./myapp
 .RE
 .fi
 .SH SEE ALSO
 .BR uniview.py ,
 the user guide
-.IR <prefix>/share/doc/vtune-lite/README.md ,
+.IR <prefix>/share/doc/unitrace/README.md ,
 Perfetto UI (https://ui.perfetto.dev).
 .PP
 Intel, VTune and the Intel logo are trademarks of Intel Corporation or its

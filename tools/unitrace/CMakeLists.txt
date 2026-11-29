@@ -139,9 +139,9 @@ option(UNITRACE_BUILD_FUZZ "Build the libFuzzer targets in test/fuzz/cpp" OFF)
 # README.md is installed with the product. For the open-source release the text it
 # marks with OSS-STRIP-BEGIN / OSS-STRIP-END is left out (cmake/OssStrip.cmake).
 option(UNITRACE_OSS_STRIP_DOCS "Install README.md without its OSS-STRIP-BEGIN/END blocks" OFF)
-# The vtune-lite(1) manual page (doc/vtune-lite.1.in) is generated and installed
+# The unitrace(1) manual page (doc/unitrace.1.in) is generated and installed
 # with the product by the packaging builds; a plain build leaves it out.
-option(VTUNE_LITE_INSTALL_MAN_PAGE "Generate and install the vtune-lite(1) manual page" OFF)
+option(UNITRACE_INSTALL_MAN_PAGE "Generate and install the unitrace(1) manual page" OFF)
 if (BUILD_WITH_PERFETTO)
   include(${PROJECT_SOURCE_DIR}/cmake/Perfetto.cmake)
   SetupPerfetto()  # clears BUILD_WITH_PERFETTO (degrade to JSON-only) on any failure
@@ -529,23 +529,23 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/kmdprobes
         DESTINATION ${UNITRACE_INSTALL_DOCDIR}/examples
         COMPONENT Unitrace_Runtime)
 
-# The manual page: doc/vtune-lite.1.in with the version of src/version.h and the
+# The manual page: doc/unitrace.1.in with the version of src/version.h and the
 # date filled in. The date follows SOURCE_DATE_EPOCH when set (reproducible builds).
-if (VTUNE_LITE_INSTALL_MAN_PAGE)
-  file(STRINGS ${PROJECT_SOURCE_DIR}/src/version.h _vtune_lite_version_line
-       REGEX "^#define VTUNE_LITE_VERSION ")
+if (UNITRACE_INSTALL_MAN_PAGE)
+  file(STRINGS ${PROJECT_SOURCE_DIR}/src/version.h _unitrace_version_line
+       REGEX "^#define UNITRACE_VERSION ")
   # file(STRINGS) does not make its input a configure dependency: without this,
   # a new version in the header would leave the page at the old one.
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                ${PROJECT_SOURCE_DIR}/src/version.h)
-  string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" VTUNE_LITE_VERSION "${_vtune_lite_version_line}")
-  if (NOT VTUNE_LITE_VERSION MATCHES "^[0-9]+\\.[0-9]+")
-    message(FATAL_ERROR "VTUNE_LITE_VERSION not found in src/version.h: '${_vtune_lite_version_line}'")
+  string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" UNITRACE_VERSION "${_unitrace_version_line}")
+  if (NOT UNITRACE_VERSION MATCHES "^[0-9]+\\.[0-9]+")
+    message(FATAL_ERROR "UNITRACE_VERSION not found in src/version.h: '${_unitrace_version_line}'")
   endif()
-  string(TIMESTAMP VTUNE_LITE_MAN_DATE "%Y-%m-%d" UTC)
-  configure_file(${PROJECT_SOURCE_DIR}/doc/vtune-lite.1.in
-                 ${PROJECT_BINARY_DIR}/man/man1/vtune-lite.1 @ONLY)
-  install(FILES ${PROJECT_BINARY_DIR}/man/man1/vtune-lite.1
+  string(TIMESTAMP UNITRACE_MAN_DATE "%Y-%m-%d" UTC)
+  configure_file(${PROJECT_SOURCE_DIR}/doc/unitrace.1.in
+                 ${PROJECT_BINARY_DIR}/man/man1/unitrace.1 @ONLY)
+  install(FILES ${PROJECT_BINARY_DIR}/man/man1/unitrace.1
           DESTINATION ${CMAKE_INSTALL_MANDIR}/man1
-          COMPONENT VtuneLite_Runtime)
+          COMPONENT Unitrace_Runtime)
 endif()
