@@ -20,15 +20,22 @@
 
 // Use V2 record types when PTI version > 0.17
 #if (PTI_VERSION_MAJOR > 0) || (PTI_VERSION_MAJOR == 0 && PTI_VERSION_MINOR > 17)
-using pti_view_record_kernel_type = pti_view_record_kernel_v2;
 using pti_view_record_memory_copy_type = pti_view_record_memory_copy_v2;
 using pti_view_record_memory_fill_type = pti_view_record_memory_fill_v2;
 using pti_view_record_memory_copy_p2p_type = pti_view_record_memory_copy_p2p_v2;
 #else
-using pti_view_record_kernel_type = pti_view_record_kernel;
 using pti_view_record_memory_copy_type = pti_view_record_memory_copy;
 using pti_view_record_memory_fill_type = pti_view_record_memory_fill;
 using pti_view_record_memory_copy_p2p_type = pti_view_record_memory_copy_p2p;
+#endif
+
+// The kernel record gained the launch geometry in 1.3 and the engine ids in 0.18
+#if (PTI_VERSION_MAJOR > 1) || (PTI_VERSION_MAJOR == 1 && PTI_VERSION_MINOR > 2)
+using pti_view_record_kernel_type = pti_view_record_kernel_v3;
+#elif (PTI_VERSION_MAJOR > 0) || (PTI_VERSION_MAJOR == 0 && PTI_VERSION_MINOR > 17)
+using pti_view_record_kernel_type = pti_view_record_kernel_v2;
+#else
+using pti_view_record_kernel_type = pti_view_record_kernel;
 #endif
 
 // Needs to be in the same namespace as pti_result so leave it outside.
@@ -118,7 +125,7 @@ constexpr std::size_t ValidateTimestamps(T... args) {
 
 constexpr auto SizeOfLargestViewRecord() {
   constexpr std::array kViewSizeLookupTable{
-      sizeof(pti_view_record_kernel_v2),             // PTI_VIEW_DEVICE_GPU_KERNEL
+      sizeof(pti_view_record_kernel_v3),             // PTI_VIEW_DEVICE_GPU_KERNEL
       sizeof(pti_view_record_api),                   // PTI_VIEW_DRIVER_API
       sizeof(pti_view_record_overhead),              // PTI_VIEW_COLLECTION_OVERHEAD
       sizeof(pti_view_record_api),                   // PTI_VIEW_RUNTIME_API

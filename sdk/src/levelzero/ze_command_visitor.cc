@@ -26,6 +26,7 @@
 #include "ze_event_managers.h"
 #include "ze_extensions.h"
 #include "ze_gpu_command.h"
+#include "ze_kernel_properties.h"
 #include "ze_local_collection_helpers.h"
 #include "ze_utils.h"
 #include "zex_visit.h"
@@ -173,7 +174,15 @@ template <KernelCommandType CommandType,
 void FillKernelProps(ZeKernelCommand& command, ze_kernel_handle_t kernel,
                      const ze_group_count_t* group_count) {
   command.props.name = utils::ze::GetKernelName(kernel, true);
-  command.props.simd_width = utils::ze::GetKernelMaxSubgroupSize(kernel);
+  const auto kernel_props = GetKernelProperties(kernel);
+  command.props.simd_width = kernel_props.max_subgroup_size;
+  command.props.local_mem_size = kernel_props.local_mem_size;
+  command.props.private_mem_size = kernel_props.private_mem_size;
+  command.props.spill_mem_size = kernel_props.spill_mem_size;
+  command.props.registers_per_hw_thread = kernel_props.registers_per_hw_thread;
+  // A kernel's group size can't be read back, so only a required size is known. Callers that
+  // receive the launch's group size overwrite this.
+  command.props.group_size = kernel_props.required_group_size;
   if (group_count != nullptr) {
     command.props.group_count[0] = group_count->groupCountX;
     command.props.group_count[1] = group_count->groupCountY;
@@ -425,8 +434,11 @@ ze_result_t ZE_VISITOR_CCONV ZeCommandVisitor::VisitCommandListAppendLaunchKerne
                                      KernelCommandType::kKernel>(
         pti::PtiLzTracerLoader::Instance().zeCommandListAppendLaunchKernelWithArguments_,
         hCommandList, std::make_tuple(hKernel, groupCounts, groupSizes, pArguments, pNext),
-        hSignalEvent, numWaitEvents, phWaitEvents,
-        [&](ZeKernelCommand& command) { FillKernelProps(command, hKernel, &groupCounts); });
+        hSignalEvent, numWaitEvents, phWaitEvents, [&](ZeKernelCommand& command) {
+          FillKernelProps(command, hKernel, &groupCounts);
+          command.props.group_size = {groupSizes.groupSizeX, groupSizes.groupSizeY,
+                                      groupSizes.groupSizeZ};
+        });
   });
 }
 

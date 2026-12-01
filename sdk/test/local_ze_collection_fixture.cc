@@ -2,7 +2,9 @@
 #include <gtest/gtest.h>
 #include <level_zero/ze_api.h>
 
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,7 @@
 #include "utils/gtest_helpers.h"
 #include "utils/test_helpers.h"
 #include "utils/ze_config_info.h"
+#include "utils/ze_register_file_helper.h"
 #include "ze_utils.h"
 
 namespace {
@@ -26,6 +29,12 @@ constexpr auto kDefaultWaitTime = std::chrono::milliseconds(5'000);
 constexpr uint32_t kDefaultEventWaitTimeMs = kDefaultWaitTime.count();
 constexpr uint64_t kDefaultEventWaitTimeNs =
     std::chrono::duration_cast<std::chrono::nanoseconds>(kDefaultWaitTime).count();
+
+// The geometry tests pick their own work-group sizes, so the expected values don't depend on what
+// zeKernelSuggestGroupSize returns.
+constexpr std::array<uint32_t, 3> kGroupSize = {8, 4, 1};
+constexpr std::array<uint32_t, 3> kOtherGroupSize = {16, 2, 1};
+constexpr std::array<uint32_t, 3> kNoInformation = {0, 0, 0};
 
 template <typename T>
 std::size_t ContainerBytes(const T& container) {
@@ -262,6 +271,51 @@ class LocalModeZeGemmTest : public testing::Test {
     float expected_result = kAValue * kBValue * static_cast<float>(size_);
     auto eps = Check(result_vector_, expected_result);
     ASSERT_LE(eps, kMaxEps);
+    ValidateKernelGeometry();
+  }
+
+  // Every launch of a test runs with dim_ work-groups of group_size_ work-items. Most tests set
+  // the work-group size with zeKernelSetGroupSize before they enable a view, and PTI then may not
+  // know it.
+  void ValidateKernelGeometry() const {
+    const auto& data = LocalModeZeGemmTestData::Instance();
+    const std::array<uint32_t, 3> group_count = {dim_.groupCountX, dim_.groupCountY,
+                                                 dim_.groupCountZ};
+    EXPECT_THAT(data.kernel_group_counts,
+                ::testing::Each(::testing::ElementsAreArray(group_count)));
+    EXPECT_THAT(data.kernel_group_sizes,
+                ::testing::Each(::testing::AnyOf(::testing::ElementsAreArray(group_size_),
+                                                 ::testing::ElementsAreArray(kNoInformation))));
+  }
+
+  std::array<uint32_t, 3> GroupCountFor(const std::array<uint32_t, 3>& group_size) const {
+    return {size_ / group_size[0], size_ / group_size[1], 1};
+  }
+
+  void SetGroupSize(const std::array<uint32_t, 3>& group_size) {
+    ASSERT_EQ(zeKernelSetGroupSize(knl_, group_size[0], group_size[1], group_size[2]),
+              ZE_RESULT_SUCCESS);
+  }
+
+  // PTI completes the kernel records of an immediate list when the host synchronizes with it.
+  void SynchronizeComputeList() {
+    ASSERT_EQ(zeCommandListHostSynchronize(compute_cmd_list_, UINT64_MAX), ZE_RESULT_SUCCESS);
+  }
+
+  void AppendLaunch(ze_command_list_handle_t list, const std::array<uint32_t, 3>& group_count) {
+    const ze_group_count_t count = {group_count[0], group_count[1], group_count[2]};
+    ASSERT_EQ(zeCommandListAppendLaunchKernel(list, knl_, &count, nullptr, 0, nullptr),
+              ZE_RESULT_SUCCESS);
+  }
+
+  ze_result_t AppendLaunchWithArguments(ze_command_list_handle_t list,
+                                        const std::array<uint32_t, 3>& group_count,
+                                        const std::array<uint32_t, 3>& group_size) {
+    std::array<void*, 4> kernel_args = {&a_buf_, &b_buf_, &result_buf_, &size_};
+    return zeCommandListAppendLaunchKernelWithArguments(
+        list, knl_, {group_count[0], group_count[1], group_count[2]},
+        {group_size[0], group_size[1], group_size[2]}, kernel_args.data(), nullptr, nullptr, 0,
+        nullptr);
   }
 
   static void ValidateTimestamps() {
@@ -309,14 +363,14 @@ class LocalModeZeGemmTest : public testing::Test {
     ASSERT_EQ(status, ZE_RESULT_SUCCESS);
   }
 
-  void CreateKernel() {
+  void CreateKernel(const char* build_flags = nullptr) {
     const ze_module_desc_t module_desc = {
         ZE_STRUCTURE_TYPE_MODULE_DESC,
         nullptr,
         ZE_MODULE_FORMAT_IL_SPIRV,
         std::size(spv_binary_),
         std::data(spv_binary_),
-        nullptr,
+        build_flags,
         nullptr,
     };
 
@@ -475,6 +529,14 @@ class LocalModeZeGemmTest : public testing::Test {
           const auto* const kernel_record =
               reinterpret_cast<pti_view_record_kernel_type const*>(ptr);
           EXPECT_THAT(kernel_record->_name, ::testing::StrEq(kKernelName));
+          auto& data = LocalModeZeGemmTestData::Instance();
+          data.kernel_group_counts.push_back({kernel_record->_group_count[0],
+                                              kernel_record->_group_count[1],
+                                              kernel_record->_group_count[2]});
+          data.kernel_group_sizes.push_back({kernel_record->_group_size[0],
+                                             kernel_record->_group_size[1],
+                                             kernel_record->_group_size[2]});
+          data.kernel_registers_per_hw_thread.push_back(kernel_record->_registers_per_hw_thread);
           AddTimestamps(kernel_record);
           break;
         }
@@ -506,6 +568,9 @@ class LocalModeZeGemmTest : public testing::Test {
       mem_copy_names.clear();
       mem_fill_device_handles.clear();
       start_end_timestamps.clear();
+      kernel_group_counts.clear();
+      kernel_group_sizes.clear();
+      kernel_registers_per_hw_thread.clear();
     }
 
     size_t num_ze_records = 0;
@@ -517,6 +582,9 @@ class LocalModeZeGemmTest : public testing::Test {
     std::vector<std::string> mem_copy_names;
     std::vector<pti_device_handle_t> mem_fill_device_handles;
     std::vector<std::pair<uint64_t, uint64_t>> start_end_timestamps;
+    std::vector<std::array<uint32_t, 3>> kernel_group_counts;
+    std::vector<std::array<uint32_t, 3>> kernel_group_sizes;
+    std::vector<uint32_t> kernel_registers_per_hw_thread;
   };
 
   std::vector<pti_view_kind> enabled_views_;
@@ -818,6 +886,9 @@ TEST_F(
   EXPECT_EQ(LocalModeZeGemmTestData::Instance().num_mem_copies, static_cast<size_t>(3));
 
   ValidateGemmKernel();
+  // The launch passes the work-group size, so PTI knows it although it never saw it set.
+  EXPECT_THAT(LocalModeZeGemmTestData::Instance().kernel_group_sizes,
+              ::testing::ElementsAre(::testing::ElementsAreArray(group_size_)));
 #else
   GTEST_SKIP() << "zeCommandListAppendLaunchKernelWithArguments is not supported";
 #endif
@@ -1232,4 +1303,158 @@ TEST_F(LocalModeZeGemmTest, TestImageCopiesSignalTheirEvents) {
               ::testing::UnorderedElementsAre(
                   ::testing::StartsWith("zeCommandListAppendImageCopyFromMemory("),
                   ::testing::StartsWith("zeCommandListAppendImageCopyToMemory(")));
+}
+
+// A size set while PTI isn't tracing is either seen (PTI traces all along) or unknown, never the
+// size PTI saw before it stopped tracing.
+TEST_F(LocalModeZeGemmTest, TestGroupSizeSetWhileNotTracingIsNotReportedStale) {
+  InitializeDrivers();
+  InitializeLists(true);
+  CreateKernel();
+  SetKernelArguments();
+  EnableView(PTI_VIEW_DEVICE_GPU_KERNEL);
+  SetGroupSize(kGroupSize);
+  AppendLaunch(compute_cmd_list_, GroupCountFor(kGroupSize));
+  SynchronizeComputeList();
+  ASSERT_EQ(ptiViewDisable(PTI_VIEW_DEVICE_GPU_KERNEL), PTI_SUCCESS);
+  SetGroupSize(kOtherGroupSize);
+  ASSERT_EQ(ptiViewEnable(PTI_VIEW_DEVICE_GPU_KERNEL), PTI_SUCCESS);
+  AppendLaunch(compute_cmd_list_, GroupCountFor(kOtherGroupSize));
+  SynchronizeComputeList();
+  DisableAndFlushAllViews();
+
+  const auto& data = LocalModeZeGemmTestData::Instance();
+  EXPECT_THAT(data.kernel_group_counts,
+              ::testing::ElementsAre(::testing::ElementsAreArray(GroupCountFor(kGroupSize)),
+                                     ::testing::ElementsAreArray(GroupCountFor(kOtherGroupSize))));
+  EXPECT_THAT(
+      data.kernel_group_sizes,
+      ::testing::ElementsAre(::testing::ElementsAreArray(kGroupSize),
+                             ::testing::AnyOf(::testing::ElementsAreArray(kOtherGroupSize),
+                                              ::testing::ElementsAreArray(kNoInformation))));
+}
+
+// The group count of an indirect launch is in device memory the host can't read, and is read by
+// the device only when the kernel starts.
+TEST_F(LocalModeZeGemmTest, TestIndirectLaunchHasNoGroupCount) {
+  InitializeDrivers();
+  InitializeLists(true);
+  CreateKernel();
+  SetKernelArguments();
+  auto* launch_arguments = AllocateDeviceBuffer(sizeof(ze_group_count_t), kAlign);
+  ASSERT_NE(launch_arguments, nullptr);
+  const auto group_count = GroupCountFor(kGroupSize);
+  const ze_group_count_t count = {group_count[0], group_count[1], group_count[2]};
+  ASSERT_EQ(zeCommandListAppendMemoryCopy(compute_cmd_list_, launch_arguments, &count,
+                                          sizeof(count), nullptr, 0, nullptr),
+            ZE_RESULT_SUCCESS);
+  EnableView(PTI_VIEW_DEVICE_GPU_KERNEL);
+  SetGroupSize(kGroupSize);
+  ASSERT_EQ(zeCommandListAppendLaunchKernelIndirect(
+                compute_cmd_list_, knl_, static_cast<const ze_group_count_t*>(launch_arguments),
+                nullptr, 0, nullptr),
+            ZE_RESULT_SUCCESS);
+  SynchronizeComputeList();
+  DisableAndFlushAllViews();
+  EXPECT_EQ(zeMemFree(ctx_, launch_arguments), ZE_RESULT_SUCCESS);
+
+  const auto& data = LocalModeZeGemmTestData::Instance();
+  EXPECT_THAT(data.kernel_group_counts,
+              ::testing::ElementsAre(::testing::ElementsAreArray(kNoInformation)));
+  EXPECT_THAT(data.kernel_group_sizes,
+              ::testing::ElementsAre(::testing::ElementsAreArray(kGroupSize)));
+}
+
+// The driver keeps a size passed to the launch as the kernel's size, so a later launch that
+// doesn't pass one runs with it.
+TEST_F(LocalModeZeGemmTest, TestLaunchWithArgumentsSizeCarriesOverToLaterLaunches) {
+#if !defined(_WIN32)
+  InitializeDrivers();
+  InitializeLists(true);
+  CreateKernel();
+  SetKernelArguments();
+  EnableView(PTI_VIEW_DEVICE_GPU_KERNEL);
+  SetGroupSize(kGroupSize);
+  const auto passed_count = GroupCountFor(kOtherGroupSize);
+  ZE_ASSERT_SUCCESS_BUT_SKIP_UNSUPPORTED(
+      AppendLaunchWithArguments(compute_cmd_list_, passed_count, kOtherGroupSize));
+  AppendLaunch(compute_cmd_list_, passed_count);
+  SynchronizeComputeList();
+  DisableAndFlushAllViews();
+
+  const auto& data = LocalModeZeGemmTestData::Instance();
+  EXPECT_THAT(data.kernel_group_counts,
+              ::testing::ElementsAre(::testing::ElementsAreArray(passed_count),
+                                     ::testing::ElementsAreArray(passed_count)));
+  EXPECT_THAT(data.kernel_group_sizes,
+              ::testing::ElementsAre(::testing::ElementsAreArray(kOtherGroupSize),
+                                     ::testing::ElementsAreArray(kOtherGroupSize)));
+#else
+  GTEST_SKIP() << "zeCommandListAppendLaunchKernelWithArguments is not supported";
+#endif
+}
+
+// A list recorded while PTI isn't tracing is replayed through the command-list visitor when it
+// executes. The size passed to a launch is known there; one from kernel state is not.
+TEST_F(LocalModeZeGemmTest, TestVisitedListReportsRecordedGeometry) {
+#if !defined(_WIN32)
+  InitializeDrivers();
+  if (!command_list_visit_supported_) {
+    GTEST_SKIP() << "Command list visiting is not supported. Skipping test.";
+  }
+  InitializeQueue();
+  CreateKernel();
+  SetKernelArguments();
+  SetGroupSize(kGroupSize);
+  AppendLaunch(cmd_list_, GroupCountFor(kGroupSize));
+  AppendBarrier();
+  ZE_ASSERT_SUCCESS_BUT_SKIP_UNSUPPORTED(
+      AppendLaunchWithArguments(cmd_list_, GroupCountFor(kOtherGroupSize), kOtherGroupSize));
+  ASSERT_EQ(zeCommandListClose(cmd_list_), ZE_RESULT_SUCCESS);
+
+  EnableView(PTI_VIEW_DEVICE_GPU_KERNEL);
+  ASSERT_EQ(zeCommandQueueExecuteCommandLists(cmd_q_, 1, &cmd_list_, nullptr), ZE_RESULT_SUCCESS);
+  ASSERT_EQ(zeCommandQueueSynchronize(cmd_q_, UINT64_MAX), ZE_RESULT_SUCCESS);
+  DisableAndFlushAllViews();
+
+  const auto& data = LocalModeZeGemmTestData::Instance();
+  EXPECT_THAT(data.kernel_group_counts,
+              ::testing::ElementsAre(::testing::ElementsAreArray(GroupCountFor(kGroupSize)),
+                                     ::testing::ElementsAreArray(GroupCountFor(kOtherGroupSize))));
+  EXPECT_THAT(data.kernel_group_sizes,
+              ::testing::ElementsAre(::testing::AnyOf(::testing::ElementsAreArray(kGroupSize),
+                                                      ::testing::ElementsAreArray(kNoInformation)),
+                                     ::testing::ElementsAreArray(kOtherGroupSize)));
+#else
+  GTEST_SKIP() << "zeCommandListAppendLaunchKernelWithArguments is not supported";
+#endif
+}
+
+TEST_F(LocalModeZeGemmTest, TestLargeRegisterFileIsReported) {
+  InitializeDrivers();
+  InitializeLists(true);
+  CreateKernel();
+  const auto default_registers = pti::test::utils::level_zero::QueryRegistersPerHwThread(knl_);
+  if (default_registers == 0) {
+    GTEST_SKIP() << "the driver does not report the register file size";
+  }
+  ASSERT_EQ(zeKernelDestroy(knl_), ZE_RESULT_SUCCESS);
+  knl_ = nullptr;
+  ASSERT_EQ(zeModuleDestroy(mdl_), ZE_RESULT_SUCCESS);
+  mdl_ = nullptr;
+  CreateKernel("-ze-opt-large-register-file");
+  SetKernelArguments();
+  EnableView(PTI_VIEW_DEVICE_GPU_KERNEL);
+  SetGroupSize(kGroupSize);
+  AppendLaunch(compute_cmd_list_, GroupCountFor(kGroupSize));
+  SynchronizeComputeList();
+  DisableAndFlushAllViews();
+
+  const auto large_registers = pti::test::utils::level_zero::QueryRegistersPerHwThread(knl_);
+  EXPECT_THAT(LocalModeZeGemmTestData::Instance().kernel_registers_per_hw_thread,
+              ::testing::ElementsAre(large_registers));
+  // Devices without a large register file build the module anyway.
+  if (large_registers != default_registers) {
+    EXPECT_GT(large_registers, default_registers);
+  }
 }

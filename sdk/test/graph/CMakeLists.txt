@@ -23,6 +23,7 @@ target_link_libraries(
   PUBLIC Pti::pti_view
          spdlog::spdlog
          fmt::fmt
+         GTest::gmock
          GTest::gtest_main
          Threads::Threads
          LevelZero::level-zero
@@ -97,7 +98,7 @@ target_compile_options(sycl_graph_suite PUBLIC -fsycl)
 target_link_options(sycl_graph_suite PUBLIC -fsycl)
 
 target_link_libraries(
-  sycl_graph_suite PUBLIC Pti::pti_view GTest::gtest_main fmt::fmt spdlog::spdlog
+  sycl_graph_suite PUBLIC Pti::pti_view GTest::gmock GTest::gtest_main fmt::fmt spdlog::spdlog
                           Threads::Threads LevelZero::level-zero)
 
 target_include_directories(

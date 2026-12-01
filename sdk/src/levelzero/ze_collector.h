@@ -59,6 +59,7 @@
 #include "ze_gpu_command.h"
 #include "ze_graph_storage.h"
 #include "ze_kernel_name_cache.h"
+#include "ze_kernel_properties.h"
 #include "ze_local_collection_helpers.h"
 #include "ze_timer_helper.h"
 #include "ze_utils.h"
@@ -1325,6 +1326,13 @@ class ZeCollector {
       rec.context_ = command->context;
 
       if (command->props.type == KernelCommandType::kKernel) {
+        rec.group_count_ = command->props.group_count;
+        rec.group_size_ = command->props.group_size;
+        rec.max_subgroup_size_ = static_cast<uint32_t>(command->props.simd_width);
+        rec.local_mem_size_ = command->props.local_mem_size;
+        rec.private_mem_size_ = command->props.private_mem_size;
+        rec.spill_mem_size_ = command->props.spill_mem_size;
+        rec.registers_per_hw_thread_ = command->props.registers_per_hw_thread;
         rec.sycl_node_id_ = command->sycl_node_id_;
         rec.sycl_queue_id_ = command->sycl_queue_id_;
         rec.sycl_invocation_id_ = command->sycl_invocation_id_;
@@ -1859,6 +1867,11 @@ class ZeCollector {
     // PTI_ASSERT(kernel != nullptr);
     const std::lock_guard<std::mutex> lock(lock_);
     kernel_group_size_map_.erase(kernel);
+  }
+
+  void ClearKernelGroupSizes() {
+    const std::lock_guard<std::mutex> lock(lock_);
+    kernel_group_size_map_.clear();
   }
 
   ZeKernelGroupSize GetKernelGroupSize(ze_kernel_handle_t kernel) {
@@ -2501,7 +2514,8 @@ class ZeCollector {
   void PostAppendKernel(ZeCollector* collector, ze_kernel_handle_t kernel,
                         const ze_group_count_t* group_count, ze_event_handle_t& signal_event,
                         ze_command_list_handle_t command_list, ze_result_t result,
-                        void** instance_data, std::vector<uint64_t>* kids) {
+                        void** instance_data, std::vector<uint64_t>* kids,
+                        const ze_group_size_t* launch_group_size = nullptr) {
     PTI_ASSERT(command_list != nullptr);
     PTI_ASSERT(kernel != nullptr);
     SPDLOG_TRACE("In {}", __FUNCTION__);
@@ -2510,14 +2524,28 @@ class ZeCollector {
 
     command->props.name = kernel_name_cache_.GetKernelName(kernel, options_.demangle);
     command->props.type = KernelCommandType::kKernel;
-    command->props.simd_width = utils::ze::GetKernelMaxSubgroupSize(kernel);
+    const auto kernel_props = GetKernelProperties(kernel);
+    command->props.simd_width = kernel_props.max_subgroup_size;
+    command->props.local_mem_size = kernel_props.local_mem_size;
+    command->props.private_mem_size = kernel_props.private_mem_size;
+    command->props.spill_mem_size = kernel_props.spill_mem_size;
+    command->props.registers_per_hw_thread = kernel_props.registers_per_hw_thread;
     command->props.bytes_transferred = 0;
 
+    // APIs that take the work-group size per launch carry it in launch_group_size, and the driver
+    // keeps it as the kernel's group size for later launches. The others use the size an earlier
+    // zeKernelSetGroupSize left in kernel state; there is no call to read it back, so it is known
+    // only if PTI traced that call, or if the kernel requires a fixed size.
     ZeKernelGroupSize group_size{};
-    {
+    if (launch_group_size != nullptr) {
+      group_size = {launch_group_size->groupSizeX, launch_group_size->groupSizeY,
+                    launch_group_size->groupSizeZ};
+      if (result == ZE_RESULT_SUCCESS) AddKernelGroupSize(kernel, group_size);
+    } else {
       const std::lock_guard<std::mutex> lock(lock_);
       if (kernel_group_size_map_.count(kernel) == 0) {
-        group_size = {0, 0, 0};
+        const auto& required = kernel_props.required_group_size;
+        group_size = {required[0], required[1], required[2]};
       } else {
         group_size = kernel_group_size_map_[kernel];
       }
@@ -2527,6 +2555,8 @@ class ZeCollector {
     command->props.group_size[1] = group_size.y;
     command->props.group_size[2] = group_size.z;
 
+    // Null for indirect launches: their group count is in device-readable memory that may not be
+    // host-accessible and is read by the device only when the kernel starts.
     if (group_count != nullptr) {
       command->props.group_count[0] = group_count->groupCountX;
       command->props.group_count[1] = group_count->groupCountY;
@@ -2709,9 +2739,8 @@ class ZeCollector {
     auto* collector = static_cast<ZeCollector*>(global_data);
     auto* command = static_cast<ZeKernelCommand*>(*instance_data);
     command->callback_id_ = zeCommandListAppendLaunchKernelIndirect_id;
-    collector->PostAppendKernel(collector, *(params->phKernel), *(params->ppLaunchArgumentsBuffer),
-                                *(params->phSignalEvent), *(params->phCommandList), result,
-                                instance_data, kids);
+    collector->PostAppendKernel(collector, *(params->phKernel), nullptr, *(params->phSignalEvent),
+                                *(params->phCommandList), result, instance_data, kids);
     if (result != ZE_RESULT_SUCCESS) {
       collector->event_cache_.ReleaseEvent(*(params->phSignalEvent));
     }
@@ -2735,7 +2764,7 @@ class ZeCollector {
     command->callback_id_ = zeCommandListAppendLaunchKernelWithArguments_id;
     collector->PostAppendKernel(collector, *(params->phKernel), params->pgroupCounts,
                                 *(params->phSignalEvent), *(params->phCommandList), result,
-                                instance_data, kids);
+                                instance_data, kids, params->pgroupSizes);
     if (result != ZE_RESULT_SUCCESS) {
       collector->event_cache_.ReleaseEvent(*(params->phSignalEvent));
     }
@@ -4096,6 +4125,9 @@ class ZeCollector {
         // Clear observed event pools info as tracing is being disabled
         // even it will be further enabled - collector is blind to what happen in-between
         parent_collector_->event_pools_observer_.ClearAll();
+        // Likewise for work-group sizes: zeKernelSetGroupSize calls made while tracing is off
+        // are not seen, so a remembered size could be stale by the next launch.
+        parent_collector_->ClearKernelGroupSizes();
 
         if (ZE_RESULT_SUCCESS == status) {
           global_ref_count--;

@@ -6,14 +6,17 @@
 
 #include <fmt/core.h>
 #include <fmt/format.h>
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <sycl/sycl.hpp>
 #include <vector>
 
@@ -25,6 +28,7 @@
 #include "utils/pti_record_collection_fixture.h"
 #include "utils/sycl_config_info.h"
 #include "utils/sycl_usm_helper.h"
+#include "utils/test_helpers.h"
 
 class SyclGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
  protected:
@@ -49,6 +53,29 @@ class SyclGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
   }
 
   using Workload = DotProductWorkload<float>;
+
+  // The graph kernels are 1-D range launches over `range` work-items, and CalculateDotProduct is
+  // a single task. The runtime picks the work-group size of a range launch, and Level Zero runs
+  // only whole work-groups, so the groups cover the range exactly. PTI doesn't know a size the
+  // runtime set with zeKernelSetGroupSize in a command list it didn't see recorded, and reports 0.
+  void ValidateKernelGeometry(std::size_t range) const {
+    for (const auto* record : record_storage_.kernel_records) {
+      const auto* kernel = reinterpret_cast<const pti_view_record_kernel_type*>(record);
+      const std::string_view name = kernel->_name;
+      const std::size_t work_items =
+          name.find("CalculateDotProduct") == std::string_view::npos ? range : 1;
+      EXPECT_THAT(kernel->_group_count, ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
+          << "Kernel: " << name;
+      if (kernel->_group_size[0] == 0) {
+        EXPECT_THAT(kernel->_group_size, ::testing::Each(0U)) << "Kernel: " << name;
+      } else {
+        EXPECT_THAT(kernel->_group_size, ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
+            << "Kernel: " << name;
+        EXPECT_EQ(std::size_t{kernel->_group_count[0]} * kernel->_group_size[0], work_items)
+            << "Kernel: " << name;
+      }
+    }
+  }
 
   sycl::queue queue_;
 };
@@ -273,6 +300,7 @@ TEST_F(SyclGraphTestSuite, TestSyclUsmGraphExecution) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{Workload::kDefaultKernelNumber});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 #if defined(PTI_TEST_NATIVE_GRAPH_RECORDING_API_AVAILABLE)
@@ -312,6 +340,7 @@ TEST_F(SyclGraphTestSuite, TestSyclUsmGraphExecutionWithRecordingApi) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{Workload::kDefaultKernelNumber});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 TEST_F(SyclGraphTestSuite, TestSyclUsmGraphExecutionWithNativeRecordingApi) {
@@ -352,6 +381,7 @@ TEST_F(SyclGraphTestSuite, TestSyclUsmGraphExecutionWithNativeRecordingApi) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{Workload::kDefaultKernelNumber});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 #endif  // PTI_TEST_NATIVE_GRAPH_RECORDING_API_AVAILABLE
 
@@ -424,6 +454,7 @@ TEST_F(SyclGraphTestSuite, TestSyclBuffersGraphExecution) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{4});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry(kElements);
   EXPECT_EQ(std::size(record_storage_.memcpy_records), std::size_t{6});
   ValidateViewTimestamps(record_storage_.memcpy_records);
   constexpr std::size_t kExpectedMemCopies = kNumberOfBuffers * 2;
@@ -470,6 +501,7 @@ TEST_F(SyclGraphTestSuite, TestSyclUsmTwoGraphsReplay) {
       std::size(record_storage_.kernel_records),
       std::size_t{Workload::kDefaultKernelNumber * kNumberOfGraphs * kNumberOfReplaysPerGraph});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 TEST_P(SyclUsmGraphExecutionTestSuite, TestArbitraryReplays) {
@@ -490,6 +522,7 @@ TEST_P(SyclUsmGraphExecutionTestSuite, TestArbitraryReplays) {
   EXPECT_EQ(std::size(record_storage_.kernel_records),
             (replays_ + 1) * kExpectedKernelsPerExecution);
   ValidateGraphReplayTimestamps();
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 // There is not a reliable way to enable this feature on Windows without a special driver build or
@@ -516,6 +549,7 @@ TEST_P(SyclUsmGraphVisitorTestSuite, TestArbitraryReplaysWithGraphRecreation) {
   EXPECT_EQ(std::size(record_storage_.kernel_records),
             (replays_ + 1) * kExpectedKernelsPerExecution);
   ValidateGraphReplayTimestamps();
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 #if defined(PTI_TEST_NATIVE_GRAPH_RECORDING_API_AVAILABLE)
@@ -549,6 +583,7 @@ TEST_P(SyclUsmNativeGraphVisitorTestSuite, TestArbitraryReplaysWithGraphRecreati
   EXPECT_EQ(std::size(record_storage_.kernel_records),
             (replays_ + 1) * kExpectedKernelsPerExecution);
   ValidateGraphReplayTimestamps();
+  ValidateKernelGeometry(Workload::kDefaultVectorSize);
 }
 
 INSTANTIATE_TEST_SUITE_P(SyclUsmNativeGraphVisitorReplayTests, SyclUsmNativeGraphVisitorTestSuite,

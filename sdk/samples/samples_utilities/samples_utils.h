@@ -188,6 +188,22 @@ inline void DumpRecord(pti_view_record_kernel_v2* record) {
   std::cout << "Kernel engine index: " << record->_engine_index << '\n';
 }
 
+inline void DumpRecord(pti_view_record_kernel_v3* record) {
+  if (nullptr == record) return;
+  DumpRecord(reinterpret_cast<pti_view_record_kernel_v2*>(record));
+  std::cout << "Kernel work-group count: " << record->_group_count[0] << " x "
+            << record->_group_count[1] << " x " << record->_group_count[2] << '\n';
+  std::cout << "Kernel work-group size: " << record->_group_size[0] << " x "
+            << record->_group_size[1] << " x " << record->_group_size[2] << '\n';
+  std::cout << "Kernel max sub-group size: " << record->_max_subgroup_size << '\n';
+  std::cout << "Kernel static local memory: " << record->_static_local_mem_size << " bytes" << '\n';
+  std::cout << "Kernel dynamic local memory: " << record->_dynamic_local_mem_size << " bytes"
+            << '\n';
+  std::cout << "Kernel private memory: " << record->_private_mem_size << " bytes" << '\n';
+  std::cout << "Kernel spill memory: " << record->_spill_mem_size << " bytes" << '\n';
+  std::cout << "Kernel registers per hardware thread: " << record->_registers_per_hw_thread << '\n';
+}
+
 inline void DumpRecord(pti_view_record_memory_copy* record) {
   if (nullptr == record) return;
 

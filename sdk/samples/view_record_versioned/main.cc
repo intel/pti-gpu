@@ -14,6 +14,9 @@
  *      pti_version version = ptiVersion();
  *
  * 2. Use version checks to select the appropriate record structures:
+ *    - Version >= 1.3: Use pti_view_record_kernel_v3, which adds the launch geometry
+ *      (work-group count and size) and the kernel's resource usage (local, private and
+ *      spill memory, registers per hardware thread) to the v2 kernel record
  *    - Version >= 1.0 or 0.18+: Use v2 structures (pti_view_record_kernel_v2,
  *      pti_view_record_memory_copy_v2, pti_view_record_memory_fill_v2)
  *    - Version < 0.18: Use older structures (pti_view_record_kernel,
@@ -169,7 +172,11 @@ void ParseBuffer_v2(unsigned char *buf, std::size_t buf_size, std::size_t valid_
                      "-----------------------------"
                   << '\n';
         std::cout << "Found Kernel Record" << '\n';
-        samples_utils::DumpRecord(rec);
+        if (gPtiVersion._major > 1 || (gPtiVersion._major == 1 && gPtiVersion._minor >= 3)) {
+          samples_utils::DumpRecord(reinterpret_cast<pti_view_record_kernel_v3 *>(ptr));
+        } else {
+          samples_utils::DumpRecord(rec);
+        }
         std::cout << "---------------------------------------------------"
                      "-----------------------------"
                   << '\n';

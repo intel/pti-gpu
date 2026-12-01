@@ -453,17 +453,6 @@ inline void FindMetricGroups(ze_device_handle_t device,
   }
 }
 
-inline size_t GetKernelMaxSubgroupSize(ze_kernel_handle_t kernel) {
-  PTI_ASSERT(kernel != nullptr);
-  ze_kernel_properties_t props;
-  std::memset(&props, 0, sizeof(props));
-  overhead::Init();
-  ze_result_t status = zeKernelGetProperties(kernel, &props);
-  overhead_fini(zeKernelGetProperties_id);
-  PTI_ASSERT(status == ZE_RESULT_SUCCESS);
-  return props.maxSubgroupSize;
-}
-
 inline std::string GetKernelName(ze_kernel_handle_t kernel, bool demangle = false) {
   PTI_ASSERT(kernel != nullptr);
 

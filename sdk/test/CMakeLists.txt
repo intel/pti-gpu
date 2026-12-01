@@ -534,6 +534,21 @@ if(HAVE_SYCL)
 
   target_link_libraries(sycl_experimental_tests PUBLIC Pti::pti_view GTest::gtest_main)
 
+  add_executable(kernel_launch_geometry kernel_launch_geometry.cc)
+
+  target_include_directories(
+    kernel_launch_geometry
+    PUBLIC "${PROJECT_BINARY_DIR}" "${PROJECT_SOURCE_DIR}/include"
+         "${PROJECT_SOURCE_DIR}/src"
+         "${PROJECT_SOURCE_DIR}/samples/samples_utilities"
+         "${PROJECT_SOURCE_DIR}/src/sycl" "${PROJECT_SOURCE_DIR}/src/utils")
+
+  target_compile_options(kernel_launch_geometry PRIVATE -fsycl)
+  target_link_options(kernel_launch_geometry PRIVATE -fsycl)
+
+  target_link_libraries(kernel_launch_geometry PUBLIC spdlog::spdlog Pti::pti_view
+    LevelZero::level-zero LevelZero::level-zero-ext GTest::gtest_main)
+
   add_executable(zegemm_suite main_zegemm_fixture.cc)
 
   target_include_directories(
@@ -785,6 +800,11 @@ if(HAVE_SYCL)
                ENVIRONMENT "SYCL_UR_USE_LEVEL_ZERO_V2=1"
                TIMEOUT 120
                LABELS "functional")
+
+  gtest_discover_tests(
+    kernel_launch_geometry
+    DISCOVERY_TIMEOUT 60
+    PROPERTIES LABELS "functional")
 
   gtest_discover_tests(
     startstop_suite

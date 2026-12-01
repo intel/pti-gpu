@@ -49,8 +49,12 @@ struct ZeKernelCommandProps {
   PtiMemoryCommandRoute route;
   size_t simd_width;
   size_t bytes_transferred;
-  std::array<uint32_t, 3> group_count;
-  std::array<uint32_t, 3> group_size;
+  std::array<uint32_t, 3> group_count = {};
+  std::array<uint32_t, 3> group_size = {};
+  uint32_t local_mem_size = 0;
+  uint32_t private_mem_size = 0;
+  uint32_t spill_mem_size = 0;
+  uint32_t registers_per_hw_thread = 0;
   size_t value_size;
   std::byte* value_array;
   ze_device_handle_t src_device = nullptr;  // Device for p2p memcpy, source of copy data

@@ -52,6 +52,7 @@ Record structures contain profiling data passed to callbacks:
 * :ref:`pti_view_record_api <pti_view_record_api>` - Runtime API call record
 * :ref:`pti_view_record_kernel <pti_view_record_kernel>` - GPU kernel record
 * :ref:`pti_view_record_kernel_v2 <pti_view_record_kernel_v2>` - GPU kernel record v2 (extended)
+* :ref:`pti_view_record_kernel_v3 <pti_view_record_kernel_v3>` - GPU kernel record v3 (adds the launch geometry and kernel resources)
 * :ref:`pti_view_record_memory_copy <pti_view_record_memory_copy>` - Memory copy record
 * :ref:`pti_view_record_memory_copy_v2 <pti_view_record_memory_copy_v2>` - Memory copy record v2 (extended)
 * :ref:`pti_view_record_memory_copy_p2p <pti_view_record_memory_copy_p2p>` - Peer-to-peer copy record
@@ -168,6 +169,10 @@ Structures
 
 .. _pti_view_record_kernel_v2:
 .. doxygenstruct::   pti_view_record_kernel_v2
+   :members:
+
+.. _pti_view_record_kernel_v3:
+.. doxygenstruct::   pti_view_record_kernel_v3
    :members:
 
 .. _pti_view_record_memory_copy:

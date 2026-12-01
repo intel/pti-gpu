@@ -19,3 +19,5 @@ Known Issues
 6. Graph profiling depends on the type of graph, the GPU, and the operating system. Level Zero native graphs require Intel\ |reg| Arc\ |trade| B-Series Graphics or newer GPUs, legacy SYCL\ |trade| graphs cannot be profiled on demand on Windows or on Intel\ |reg| Data Center GPU Max Series, and PyTorch\ |reg| 2.14 needs a package upgrade to profile XPU graphs. See :doc:`quickstart_graphs` for the requirements and workarounds.
 
 7. The first execution of a Level Zero native graph is slow while device tracing is active. When measuring graph overhead, treat the first execution as a warm-up and exclude it.
+
+8. ``pti_view_record_kernel_v3`` does not yet report static and dynamic local memory separately. The driver reports only the total local memory of a work-group, which can include its rounding of dynamic local memory, so ``_static_local_mem_size`` holds this total and ``_dynamic_local_mem_size`` is 0. To get the total, add the two fields: the sum stays correct when PTI starts reporting the two parts separately.

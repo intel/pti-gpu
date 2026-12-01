@@ -9,6 +9,7 @@
 
 #include <level_zero/layers/zel_tracing_api.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -66,6 +67,14 @@ struct ZeKernelCommandExecutionRecord {
   ze_pci_ext_properties_t pci_prop_;
   uint32_t engine_ordinal_;
   uint32_t engine_index_;
+
+  std::array<uint32_t, 3> group_count_ = {};  // work-groups the kernel was launched with
+  std::array<uint32_t, 3> group_size_ = {};   // work-group size in work-items
+  uint32_t max_subgroup_size_ = 0;
+  uint32_t local_mem_size_ = 0;
+  uint32_t private_mem_size_ = 0;
+  uint32_t spill_mem_size_ = 0;
+  uint32_t registers_per_hw_thread_ = 0;
 
   ze_command_queue_handle_t queue_ = nullptr;
   ze_device_handle_t device_ = nullptr;    // in case of memcpy -- represents source

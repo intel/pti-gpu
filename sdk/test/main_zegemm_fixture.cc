@@ -90,6 +90,9 @@ uint64_t corrid_in_special_record = 0;
 uint64_t external_corrid_in_ext_rec = 0;
 std::vector<pti_view_record_memory_copy_type> copy_records;
 std::vector<pti_view_record_kernel_type> kernel_records;
+// The geometry of the last GEMM launch, set with zeKernelSetGroupSize rather than in the launch.
+std::array<uint32_t, 3> gemm_group_count = {};
+std::array<uint32_t, 3> gemm_group_size = {};
 ze_device_uuid_t device_uuid = {};
 ze_context_handle_t context_test = nullptr;
 [[maybe_unused]] ze_device_handle_t device_test = nullptr;
@@ -278,6 +281,8 @@ float RunWithPollingAndCheck(ze_kernel_handle_t kernel, ze_device_handle_t devic
   }
 
   ze_group_count_t dim = {size / group_size[0], size / group_size[1], 1};
+  gemm_group_count = {dim.groupCountX, dim.groupCountY, dim.groupCountZ};
+  gemm_group_size = {group_size[0], group_size[1], group_size[2]};
   status = zeCommandListAppendLaunchKernel(cmd_list_kernel, kernel, &dim, event_kernel, 0, nullptr);
   PTI_ASSERT(status == ZE_RESULT_SUCCESS);
 
@@ -408,6 +413,8 @@ float RunAndCheck(ze_kernel_handle_t kernel, ze_device_handle_t device, ze_conte
   PTI_ASSERT(status == ZE_RESULT_SUCCESS);
 
   ze_group_count_t dim = {size / group_size[0], size / group_size[1], 1};
+  gemm_group_count = {dim.groupCountX, dim.groupCountY, dim.groupCountZ};
+  gemm_group_size = {group_size[0], group_size[1], group_size[2]};
   status = zeCommandListAppendLaunchKernel(cmd_list, kernel, &dim, event, 0, nullptr);
   PTI_ASSERT(status == ZE_RESULT_SUCCESS);
 
@@ -613,6 +620,8 @@ class MainZeFixtureTest : public ::testing::TestWithParam<std::tuple<bool, bool,
     external_corrid_in_ext_rec = 0;
     copy_records.clear();
     kernel_records.clear();
+    gemm_group_count = {};
+    gemm_group_size = {};
     device_uuid = {};
     context_test = nullptr;
     device_test = nullptr;
@@ -950,8 +959,11 @@ TEST_F(MainZeFixtureTest, ProfilingSucceededWhenEventPolling) {
   std::cout << "Relative difference between two similar M2D transfers: " << rel_diff << std::endl;
   EXPECT_LT(rel_diff, kExpectedHeuristicMaxRelativeTimeDifference);
   // Check if the kernel duration is greater than 0
-  EXPECT_EQ(kernel_records.size(), static_cast<std::size_t>(1));
+  ASSERT_EQ(kernel_records.size(), static_cast<std::size_t>(1));
   EXPECT_GT(kernel_records[0]._end_timestamp, kernel_records[0]._start_timestamp);
+  // PTI traces zeKernelSetGroupSize, so it knows the size although the launch doesn't pass it.
+  EXPECT_THAT(kernel_records[0]._group_count, ::testing::ElementsAreArray(gemm_group_count));
+  EXPECT_THAT(kernel_records[0]._group_size, ::testing::ElementsAreArray(gemm_group_size));
 }
 
 TEST_F(MainZeFixtureTest, ZeInitializationSucceeded) {

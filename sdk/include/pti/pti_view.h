@@ -267,6 +267,79 @@ PTI_STATIC_ASSERT(offsetof(pti_view_record_kernel_v2, _device_handle) == sizeof(
      "pti_view_record_kernel_v2 must be an extension of pti_view_record_kernel");
 
 /**
+ * @brief Device Compute kernel View version3 record type
+ *
+ * Adds the launch geometry (work-group count and size) and the resources the kernel was
+ * compiled with (sub-group width, local, private and spill memory, registers per hardware
+ * thread).
+ * Available since PTI 1.3.
+ */
+typedef struct pti_view_record_kernel_v3 {
+  pti_view_record_base _view_kind;                  //!< Base record
+  pti_backend_queue_t _queue_handle;                //!< Device back-end queue handle
+  pti_backend_ctx_t _context_handle;                //!< Context handle
+  const char* _name;                                //!< Kernel name
+  const char* _source_file_name;                    //!< Kernel source file,
+                                                    //!< null if no information
+  uint64_t _source_line_number;                     //!< Kernel beginning source line number,
+                                                    //!< 0 if no information
+  uint64_t _kernel_id;                              //!< Kernel instance ID,
+                                                    //!< unique among all device kernel instances
+  uint32_t _correlation_id;                         //!< ID that correlates this record with records
+                                                    //!< of other Views
+  uint32_t _thread_id;                              //!< Thread ID of Function call
+  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< Device pci_address
+  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Device uuid
+  uint64_t _append_timestamp;                       //!< Timestamp of kernel appending to
+                                                    //!< back-end command list, ns
+  uint64_t _start_timestamp;                        //!< Timestamp of kernel start on device, ns
+  uint64_t _end_timestamp;                          //!< Timestamp of kernel completion on device, ns
+  uint64_t _submit_timestamp;                       //!< Timestamp of kernel command list submission
+                                                    //!< of device, ns
+  uint64_t _sycl_task_begin_timestamp;              //!< Timestamp of kernel submission from SYCL layer,
+                                                    //!< ns
+  uint64_t _sycl_enqk_begin_timestamp;              //!< Timestamp of enqueue kernel from SYCL layer, ns
+  uint64_t _sycl_node_id;                           //!< SYCL Node ID
+  uint64_t _sycl_queue_id;                          //!< Device front-end queue id
+  uint32_t _sycl_invocation_id;                     //!< SYCL Invocation ID
+  pti_device_handle_t _device_handle;               //!< Device handle on which kernel was executed
+  uint32_t _engine_ordinal;                         //!< Device engine ordinal on which kernel was executed
+  uint32_t _engine_index;                           //!< Device engine index on which kernel was executed
+  uint32_t _group_count[3];                         //!< Number of work-groups (x, y, z) this kernel
+                                                    //!< instance was launched with,
+                                                    //!< 0 if no information
+  uint32_t _group_size[3];                          //!< Work-group size (x, y, z) in work-items this
+                                                    //!< kernel instance was launched with,
+                                                    //!< 0 if no information
+  uint32_t _max_subgroup_size;                      //!< Largest sub-group (SIMD) width the kernel was
+                                                    //!< compiled for, 0 if no information
+  uint32_t _static_local_mem_size;                  //!< Local (shared) memory of one work-group,
+                                                    //!< bytes; for now the total the driver
+                                                    //!< allocates, static plus dynamic.
+                                                    //!< _static_local_mem_size +
+                                                    //!< _dynamic_local_mem_size is the total
+                                                    //!< local memory of one work-group, now and
+                                                    //!< after PTI reports the two parts
+                                                    //!< separately
+  uint32_t _dynamic_local_mem_size;                 //!< Dynamic local memory of one work-group set
+                                                    //!< through kernel arguments, bytes; for now
+                                                    //!< 0, as _static_local_mem_size holds the
+                                                    //!< total
+  uint32_t _private_mem_size;                       //!< Private memory the compiler allocated per
+                                                    //!< hardware thread (one sub-group), bytes
+  uint32_t _spill_mem_size;                         //!< Spill memory the compiler allocated per
+                                                    //!< hardware thread (one sub-group), bytes
+  uint32_t _registers_per_hw_thread;                //!< General registers allocated to each
+                                                    //!< hardware thread for this kernel, from its
+                                                    //!< GRF mode (e.g. 128 or 256); not the number
+                                                    //!< of registers that the kernel uses;
+                                                    //!< 0 if no information
+} pti_view_record_kernel_v3;
+
+PTI_STATIC_ASSERT(offsetof(pti_view_record_kernel_v3, _group_count) == sizeof(pti_view_record_kernel_v2),
+     "pti_view_record_kernel_v3 must be an extension of pti_view_record_kernel_v2");
+
+/**
  * @brief Synchronization View record type
  */
 typedef struct pti_view_record_synchronization {

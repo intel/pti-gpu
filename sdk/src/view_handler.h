@@ -10,6 +10,7 @@
 #include <spdlog/common.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
@@ -1360,7 +1361,7 @@ inline void BarrierMemEvent(void* /*data*/, const ZeKernelCommandExecutionRecord
 }
 
 inline void KernelEvent(const ZeKernelCommandExecutionRecord& rec) {
-  pti_view_record_kernel_v2 record;
+  pti_view_record_kernel_v3 record;
   // Note: no need to call  GenerateExternalCorrelationRecords(rec)
   // as there records go only with runtime API records and not with GPU kernels, memory ops..
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_DEVICE_GPU_KERNEL;
@@ -1397,6 +1398,16 @@ inline void KernelEvent(const ZeKernelCommandExecutionRecord& rec) {
   record._device_handle = static_cast<pti_device_handle_t>(rec.device_);
   record._engine_ordinal = rec.engine_ordinal_;
   record._engine_index = rec.engine_index_;
+
+  std::copy(rec.group_count_.begin(), rec.group_count_.end(), std::begin(record._group_count));
+  std::copy(rec.group_size_.begin(), rec.group_size_.end(), std::begin(record._group_size));
+  record._max_subgroup_size = rec.max_subgroup_size_;
+  // The driver reports only the total of static and dynamic local memory.
+  record._static_local_mem_size = rec.local_mem_size_;
+  record._dynamic_local_mem_size = 0;
+  record._private_mem_size = rec.private_mem_size_;
+  record._spill_mem_size = rec.spill_mem_size_;
+  record._registers_per_hw_thread = rec.registers_per_hw_thread_;
   Instance().InsertRecord(record, record._thread_id);
 }
 

@@ -29,7 +29,7 @@ inline constexpr std::size_t kPtiViewKindCount = static_cast<std::size_t>(PTI_VI
 // clang-format off
 inline constexpr std::array<std::size_t, kPtiViewKindCount> kViewSizeLookupTable{
     kReserved,                                        // PTI_VIEW_INVALID
-    sizeof(pti_view_record_kernel_v2),                // PTI_VIEW_DEVICE_GPU_KERNEL
+    sizeof(pti_view_record_kernel_v3),                // PTI_VIEW_DEVICE_GPU_KERNEL
     kReserved,                                        // PTI_VIEW_DEVICE_CPU_KERNEL
     sizeof(pti_view_record_api),                      // PTI_VIEW_DRIVER_API
     kReserved,                                        // PTI_VIEW_RESERVED

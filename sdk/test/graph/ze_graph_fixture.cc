@@ -4,15 +4,18 @@
 // SPDX-License-Identifier: MIT
 // =============================================================
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <level_zero/ze_api.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -21,6 +24,7 @@
 #include "pti/pti_view.h"
 #include "utils/gtest_helpers.h"
 #include "utils/pti_record_collection_fixture.h"
+#include "utils/test_helpers.h"
 #include "utils/utils.h"
 #include "utils/ze_symbol_loader.h"
 #include "utils/ze_utils.h"
@@ -90,6 +94,43 @@ class ZeGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
     lists_ = CreateDotProductLists(ctx_, dev_);
     ASSERT_NO_FATAL_FAILURE(CreateModule());
     kernels_ = CreateDotProductKernels(module_);
+    const auto& [init, vec_add_alpha, vec_add_gamma, calculate_dot_product] = kernels_;
+    recorded_launches_ = {
+        MakeLaunch(Workload::InitDotProductCl::kKernelName, init),
+        MakeLaunch(Workload::VecAddAlphaCl::kKernelName, vec_add_alpha),
+        MakeLaunch(Workload::VecAddGammaCl::kKernelName, vec_add_gamma),
+        MakeLaunch(Workload::CalculateDotProductCl::kKernelName, calculate_dot_product)};
+  }
+
+  struct RecordedLaunch {
+    std::string_view name;
+    std::array<uint32_t, 3> group_count;
+    std::array<uint32_t, 3> group_size;
+  };
+
+  template <typename T>
+  static RecordedLaunch MakeLaunch(std::string_view name, const T& bundle) {
+    return {
+        name,
+        {bundle.group_count.groupCountX, bundle.group_count.groupCountY,
+         bundle.group_count.groupCountZ},
+        {bundle.group_size.groupSizeX, bundle.group_size.groupSizeY, bundle.group_size.groupSizeZ}};
+  }
+
+  // A graph launch passes its work-group size, and each kernel record must report the launch as
+  // it was recorded, whatever the kernel's state is when the graph runs.
+  void ValidateKernelGeometry() const {
+    for (const auto* record : record_storage_.kernel_records) {
+      const auto* kernel = reinterpret_cast<const pti_view_record_kernel_type*>(record);
+      const auto launch =
+          std::find_if(std::begin(recorded_launches_), std::end(recorded_launches_),
+                       [kernel](const RecordedLaunch& item) { return item.name == kernel->_name; });
+      ASSERT_NE(launch, std::end(recorded_launches_)) << "Unexpected kernel: " << kernel->_name;
+      EXPECT_THAT(kernel->_group_count, ::testing::ElementsAreArray(launch->group_count))
+          << "Kernel: " << kernel->_name;
+      EXPECT_THAT(kernel->_group_size, ::testing::ElementsAreArray(launch->group_size))
+          << "Kernel: " << kernel->_name;
+    }
   }
 
   void TearDown() override {
@@ -286,6 +327,7 @@ class ZeGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
 
   DotProductLists lists_;
   DotProductKernels kernels_;
+  std::array<RecordedLaunch, Workload::kDefaultKernelNumber> recorded_launches_{};
 
   decltype(&zeGraphCreateExt) ze_graph_create_ext_ = nullptr;
   decltype(&zeGraphDestroyExt) ze_graph_destroy_ext_ = nullptr;
@@ -344,6 +386,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTracingGraphCreation) {
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{Workload::kDefaultKernelNumber});
   EXPECT_GE(std::size(record_storage_.api_records), kExpectedNumberOfDriverCalls);
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionWithoutTracingGraphCreation) {
@@ -379,6 +422,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionWithoutTracingGraphCreation) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{4});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithExecutableGraphDestroy) {
@@ -416,6 +460,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithExecutableGraphDestroy)
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{4});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithContextDestroy) {
@@ -465,6 +510,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithContextDestroy) {
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{4});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 // Ensures we're handling state correctly when a graph is destroyed between graph executions within
@@ -511,6 +557,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithExecutableGraphHandleDe
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{8});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 // Ensures destroying an executable graph that was never appended while tracing (so it was never
@@ -632,6 +679,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithOtherContextDestroy) {
   // Two executions of the graph in this context and one in the destroyed context.
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{12});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 // Excercise start/stop between replays.
@@ -664,6 +712,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceAcrossStopAndStartTracing) 
   EXPECT_EQ(std::size(record_storage_.kernel_records),
             std::size_t{4} * kNumberOfStartStopTracingCycles);
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithGraphDestroyedWhileTracingStopped) {
@@ -708,6 +757,7 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithGraphDestroyedWhileTrac
   ParseAllBuffers();
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{8});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
 
 // Stop tracing after the graph has been executed but before the graph event was synchronized.
@@ -750,4 +800,5 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionStopTracingJustBeforeGraphSynchr
   // The pending execution's records are delivered once tracing starts again.
   EXPECT_EQ(std::size(record_storage_.kernel_records), std::size_t{8});
   ValidateViewTimestamps(record_storage_.kernel_records);
+  ValidateKernelGeometry();
 }
