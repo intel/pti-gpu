@@ -323,6 +323,24 @@ ptiMetricsStopCollection(pti_device_handle_t device_handle);
  * A sample contains a 64bit value container for each metric in the metric group.
  * based on the metric's value type, the 64bit value container should be converted appropriately.
  *
+ * Sample time, for PTI_METRIC_GROUP_TYPE_TIME_BASED metric groups: the "QueryBeginTime" metric
+ * (PTI_METRIC_TYPE_TIMESTAMP, in nanoseconds) is the time when the sample interval ends, despite its name.
+ * Its description from ptiMetricsGetMetricsProperties ("The measurement begin time") is not
+ * correct for time-based samples and may change.
+ * A sample covers the interval [QueryBeginTime - GpuTime, QueryBeginTime], where "GpuTime" is the length of
+ * the sample interval in nanoseconds, reported as a metric of the same sample. "GpuTime" is measured with
+ * the device timer and is not converted to the user clock.
+ * The timestamp is reported in the same clock as PTI View records: the clock set with
+ * ptiViewSetTimestampCallback, real time by default. Set the callback before the collection is
+ * started: samples taken up to about 10 ms after a change can still be in the previous clock.
+ * A timestamp of 0 means that PTI could not convert the sample time to the user clock, for example
+ * when no device/host time synchronization succeeded after the last start or resume.
+ * The driver can change the requested sampling period to the nearest supported value, and the
+ * samples cover the collection only approximately: the first sample starts within about one
+ * sampling period of the moment ptiMetricsStartCollection returns, and the last one can end up to
+ * three sampling periods before ptiMetricsStopCollection is called. See the "Sample time" section
+ * of the documentation.
+ *
  * @param[in] device_handle                 Device handle
  * @param[in] metrics_group_handle          Metric Group handle
  * @param[in/out] metrics_values_buffer     Buffer where to save collected samples
