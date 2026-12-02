@@ -466,6 +466,11 @@ TEST_F(MetricsMultiThreadingTest, ConcurrentCollectionManagement) {
   }
   EXPECT_GE(config_success, 1);
 
+  // The kernel driver may make samples readable only some ms after they are taken (i915 checks
+  // the OA buffer every 5 ms): a streamer open for less time may give none, so each streamer
+  // period here lasts longer
+  constexpr auto kStreamerPeriod = std::chrono::milliseconds(20);
+
   // Phase 2: Test concurrent start collection
   std::atomic<int> start_success{0};
   std::atomic<int> already_enabled{0};
@@ -484,6 +489,7 @@ TEST_F(MetricsMultiThreadingTest, ConcurrentCollectionManagement) {
         start_success++;
 
         SubmitMinimalGpuWork(device);
+        std::this_thread::sleep_for(kStreamerPeriod);
 
         while (attempted_count.load() < kNumThreads) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -522,6 +528,7 @@ TEST_F(MetricsMultiThreadingTest, ConcurrentCollectionManagement) {
       return;
     }
     SubmitMinimalGpuWork(device);
+    std::this_thread::sleep_for(kStreamerPeriod);
 
     if (ptiMetricsPauseCollection(device_handle) == PTI_SUCCESS) {
       pause_success.store(true);
@@ -531,6 +538,7 @@ TEST_F(MetricsMultiThreadingTest, ConcurrentCollectionManagement) {
         resume_success.store(true);
 
         SubmitMinimalGpuWork(device);
+        std::this_thread::sleep_for(kStreamerPeriod);
 
         pti_result stop_result = ptiMetricsStopCollection(device_handle);
         if (stop_result == PTI_SUCCESS) {

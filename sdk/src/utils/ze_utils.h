@@ -534,6 +534,29 @@ inline uint64_t GetMetricTimestampMask(ze_device_handle_t device) {
   }
 }
 
+// Frequency and timestamp mask of the metric timer of the group, the timer of the timestamps of its
+// samples. Returns false, leaving frequency and mask unchanged, if the driver does not report them.
+inline bool GetMetricGroupTimerProperties(zet_metric_group_handle_t group, uint64_t& frequency,
+                                          uint64_t& mask) {
+  PTI_ASSERT(group != nullptr);
+  zet_metric_global_timestamps_resolution_exp_t timer_props;
+  std::memset(&timer_props, 0, sizeof(timer_props));
+  timer_props.stype = ZET_STRUCTURE_TYPE_METRIC_GLOBAL_TIMESTAMPS_RESOLUTION_EXP;
+  zet_metric_group_properties_t group_props;
+  std::memset(&group_props, 0, sizeof(group_props));
+  group_props.stype = ZET_STRUCTURE_TYPE_METRIC_GROUP_PROPERTIES;
+  group_props.pNext = &timer_props;
+  ze_result_t status = zetMetricGroupGetProperties(group, &group_props);
+  if (status != ZE_RESULT_SUCCESS || timer_props.timerResolution == 0 ||
+      timer_props.timestampValidBits == 0 || timer_props.timestampValidBits > 64) {
+    return false;
+  }
+  frequency = timer_props.timerResolution;
+  mask = (timer_props.timestampValidBits == 64) ? (std::numeric_limits<uint64_t>::max)()
+                                                : ((1ULL << timer_props.timestampValidBits) - 1ULL);
+  return true;
+}
+
 inline std::optional<ze_api_version_t> GetDriverApiVersion(ze_driver_handle_t driver) {
   ze_api_version_t version = ZE_API_VERSION_FORCE_UINT32;
   overhead::ScopedOverheadCollector overhead_collector(zeDriverGetApiVersion_id);

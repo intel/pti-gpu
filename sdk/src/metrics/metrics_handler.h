@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "metric_state_manager.h"
+#include "metrics_time_sync.h"
 #include "pti/pti_metrics.h"
 #include "utils/pti_filesystem.h"
 #include "utils/pti_string_pool.h"
@@ -53,9 +54,11 @@ constexpr size_t kMaxMetricBufferSize =
 // Sampling and aggregation defaults
 constexpr uint32_t kDefaultSamplingIntervalNs = 1'000'000U;  // 1 millisecond
 
-// Important constants for metrics collection and handling
-constexpr uint64_t kMask64Bits = 0xFFFFFFFFFFFFFFFF;
+// How often the stream profiling thread records a host/GPU time sync point used to convert
+// sample timestamps to the user clock
+constexpr uint64_t kTimeSyncIntervalNs = 10'000'000ULL;  // 10 milliseconds
 
+// Important constants for metrics collection and handling
 constexpr uint32_t kReportReasonContextSwitchBit = (1u << 3);  // Value of 8
 constexpr std::string_view kTimeStampMetric = "QueryBeginTime";
 constexpr std::string_view kReportReasonMetric = "ReportReason";
@@ -71,13 +74,13 @@ enum class ptiMetricProfilerState {
 struct pti_metrics_device_descriptor_t {
   ze_device_handle_t device_ = nullptr;
   ze_device_handle_t parent_device_ = nullptr;
-  uint64_t host_time_origin_ = 0;
-  uint64_t device_time_origin_ = 0;
   uint64_t device_timer_frequency_ = 0;
   uint64_t device_timer_mask_ = 0;
-  uint64_t metric_time_origin_ = 0;
+  // Timer of the sample timestamps (QueryBeginTime): the timer metrics_group_ reports, or the
+  // device timer with the metric timestamp mask if the driver does not report it
   uint64_t metric_timer_frequency_ = 0;
   uint64_t metric_timer_mask_ = 0;
+  bool time_sync_point_failed_ = false;  // Used by the profiling thread only
   ze_driver_handle_t driver_ = nullptr;
   ze_context_handle_t context_ = nullptr;
   ze_event_pool_handle_t event_pool_ = nullptr;
@@ -94,8 +97,13 @@ struct pti_metrics_device_descriptor_t {
   // Per-device data
   std::vector<uint8_t> metric_data_ = {};
   uint8_t capture_count_ = 0;
+  uint64_t raw_data_written_ = 0;  // bytes of raw data written to the metric file
 
   mutable std::mutex file_access_mutex_;  // Protects file operations during GetCalculatedData
+
+  // Recorded by the stream profiling thread to convert sample timestamps to the user clock
+  std::vector<pti::metrics::TimeSyncPoint> time_sync_points_;
+  mutable std::mutex time_sync_mutex_;  // Protects time_sync_points_
 
   // Atomic state - no mutex needed
   std::atomic<ptiMetricProfilerState> profiling_state_ = ptiMetricProfilerState::PROFILER_DISABLED;
@@ -434,24 +442,12 @@ class PtiMetricsProfiler {
         desc->driver_ = driver;
         desc->context_ = context;
         desc->metrics_group_ = group;
-
-        uint64_t host_time = 0;
-        uint64_t ticks = 0;
-        uint64_t device_time = 0;
-        uint64_t metric_time = 0;
-
-        status = zeDeviceGetGlobalTimestamps(device, &host_time, &ticks);
-        PTI_ASSERT(status == ZE_RESULT_SUCCESS);
-
-        device_time = ticks & desc->device_timer_mask_;
-        device_time = device_time * NSEC_IN_SEC / desc->device_timer_frequency_;
-
-        metric_time = ticks & desc->metric_timer_mask_;
-        metric_time = metric_time * NSEC_IN_SEC / desc->metric_timer_frequency_;
-
-        desc->host_time_origin_ = host_time;
-        desc->device_time_origin_ = device_time;
-        desc->metric_time_origin_ = metric_time;
+        if (!utils::ze::GetMetricGroupTimerProperties(group, desc->metric_timer_frequency_,
+                                                      desc->metric_timer_mask_)) {
+          SPDLOG_DEBUG(
+              "Metric group timer resolution is not available, sample timestamps are assumed to "
+              "be of the device timer");
+        }
 
         desc->profiling_thread_.reset();
         desc->profiling_state_.store(ptiMetricProfilerState::PROFILER_DISABLED,
@@ -497,26 +493,11 @@ class PtiMetricsProfiler {
             PTI_ASSERT(status == ZE_RESULT_SUCCESS);
             sub_desc->pci_properties_ = pci_device_properties;
 
-            ticks = 0;
-            host_time = 0;
-            device_time = 0;
-            metric_time = 0;
-
-            status = zeDeviceGetGlobalTimestamps(sub_devices[j], &host_time, &ticks);
-            PTI_ASSERT(status == ZE_RESULT_SUCCESS);
-            device_time = ticks & sub_desc->device_timer_mask_;
-            device_time = device_time * NSEC_IN_SEC / sub_desc->device_timer_frequency_;
-
-            metric_time = ticks & sub_desc->metric_timer_mask_;
-            metric_time = metric_time * NSEC_IN_SEC / sub_desc->metric_timer_frequency_;
-
-            sub_desc->host_time_origin_ = host_time;
-            sub_desc->device_time_origin_ = device_time;
-            sub_desc->metric_time_origin_ = metric_time;
-
             sub_desc->driver_ = driver;
             sub_desc->context_ = context;
             sub_desc->metrics_group_ = group;
+            utils::ze::GetMetricGroupTimerProperties(group, sub_desc->metric_timer_frequency_,
+                                                     sub_desc->metric_timer_mask_);
 
             sub_desc->profiling_thread_.reset();
             sub_desc->profiling_state_.store(ptiMetricProfilerState::PROFILER_DISABLED,
@@ -606,6 +587,7 @@ class PtiMetricsProfiler {
       if (desc->metric_file_stream_.is_open()) {
         desc->metric_file_stream_.write(reinterpret_cast<char *>(desc->metric_data_.data()),
                                         desc->metric_data_.size());
+        desc->raw_data_written_ += desc->metric_data_.size();
         if (immediate_save_to_disc) {
           desc->metric_file_stream_
               .flush();  // Explicit flush only when immediate save is requested
@@ -665,6 +647,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
         return PTI_ERROR_METRICS_COLLECTION_ALREADY_PAUSED;
       }
 
+      ResetCollectionData(*it->second);
+
       // Reset initialization flag before launching thread
       {
         std::lock_guard<std::mutex> lock(it->second->profiling_thread_start_mutex_);
@@ -716,6 +700,77 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
     return current_timestamp;
   }
 
+  // Time between wraparounds of the metric timer in ns, 0 if the timer does not wrap around
+  static uint64_t MetricTimerSpan(const pti_metrics_device_descriptor_t &desc) {
+    return pti::metrics::TimerSpan(desc.metric_timer_mask_, desc.metric_timer_frequency_);
+  }
+
+  // Host time and metric time in ns at one moment. The device timestamp is converted to the
+  // metric timer as the sample timestamps are: the metric timer may run at another frequency
+  // (e.g. twice the device timer on PVC) and wrap around sooner.
+  // zetMetricGroupGetGlobalTimestampsExp is not used: its metric timestamp is in ns in some drivers
+  // and in ticks in others. Not utils::ze::GetDeviceTimestamps: these calls must not be reported as
+  // collection overhead.
+  static ze_result_t GetSyncTimestamps(const pti_metrics_device_descriptor_t &desc,
+                                       uint64_t &host_time, uint64_t &metric_time) {
+    uint64_t ticks = 0;
+    ze_result_t status = zeDeviceGetGlobalTimestamps(desc.device_, &host_time, &ticks);
+    if (status == ZE_RESULT_SUCCESS) {
+      const uint64_t metric_ticks = pti::metrics::ConvertTicks(ticks, desc.device_timer_frequency_,
+                                                               desc.metric_timer_frequency_);
+      metric_time = pti::metrics::MetricTicksToNs(metric_ticks & desc.metric_timer_mask_,
+                                                  desc.metric_timer_frequency_);
+    }
+    return status;
+  }
+
+  // A collection started again after a stop replaces the data of the previous one: its raw data
+  // and sync points are not mixed with the new ones. StopProfiling closes the metric file.
+  static void ResetCollectionData(pti_metrics_device_descriptor_t &desc) {
+    {
+      std::lock_guard<std::mutex> lock(desc.file_access_mutex_);
+      desc.metric_file_stream_ =
+          std::ofstream(desc.metric_file_name_, std::ios::out | std::ios::trunc | std::ios::binary);
+      desc.raw_data_written_ = 0;
+      desc.metric_data_.clear();
+      desc.capture_count_ = 0;
+    }
+    std::lock_guard<std::mutex> lock(desc.time_sync_mutex_);
+    desc.time_sync_points_.clear();
+    desc.time_sync_point_failed_ = false;
+  }
+
+  // The times of a sync point may not be read: the points around it convert the samples, only
+  // less precisely, and a streamer open point without times still splits the raw data into
+  // streamer periods. Samples of a period without any sync point with times are invalid (0).
+  static void AddTimeSyncPoint(pti_metrics_device_descriptor_t &desc,
+                               pti::metrics::TimeSyncPointKind kind) {
+    pti::metrics::TimeSyncPoint point;
+    // Raw data captured so far, written to the metric file or still to be written
+    point.raw_data_offset = desc.raw_data_written_ + desc.metric_data_.size();
+    point.kind = kind;
+    const ze_result_t status = GetSyncTimestamps(desc, point.host_time, point.metric_time);
+    if (status != ZE_RESULT_SUCCESS) {
+      if (!desc.time_sync_point_failed_) {
+        desc.time_sync_point_failed_ = true;
+        SPDLOG_WARN(
+            "Unable to get device timestamps (status {:x}) for device {}, metric sample "
+            "timestamps may be less precise or invalid (0)",
+            static_cast<std::size_t>(status), static_cast<const void *>(desc.device_));
+      }
+      point.has_time = false;
+    } else if (!utils::MeasureUserClockShift(point.user_time_shift, point.user_clock_generation)) {
+      SPDLOG_DEBUG("The user clock is registered again during every measurement");
+      point.has_time = false;
+    }
+    if (!point.has_time && kind != pti::metrics::TimeSyncPointKind::kStreamerOpen) {
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(desc.time_sync_mutex_);
+    pti::metrics::AppendTimeSyncPoint(desc.time_sync_points_, point, MetricTimerSpan(desc));
+  }
+
   void ComputeMetrics(pti_metrics_group_handle_t metrics_group_handle,
                       pti_value_t *metrics_values_buffer, uint32_t *metrics_values_count) {
     PTI_ASSERT(metrics_values_count != nullptr);
@@ -751,18 +806,26 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
 
       inf.read(reinterpret_cast<char *>(raw_metrics.data()), file_size);
       auto raw_size = static_cast<size_t>(inf.gcount());
-      if (raw_size > 0) {
+      *metrics_values_count = 0;
+      // The profiling thread is stopped, so the lock is not contended
+      std::lock_guard<std::mutex> time_sync_lock(it->second->time_sync_mutex_);
+      // Each streamer period is calculated separately, as when the data is processed below
+      for (const auto &period :
+           pti::metrics::GetStreamerPeriods(it->second->time_sync_points_, raw_size)) {
         uint32_t num_reports = 0;
         uint32_t total_values_count = 0;
         ze_result_t status = zetMetricGroupCalculateMultipleMetricValuesExp(
-            it->second->metrics_group_, ZET_METRIC_GROUP_CALCULATION_TYPE_METRIC_VALUES, raw_size,
-            raw_metrics.data(), &num_reports, &total_values_count, nullptr, nullptr);
+            it->second->metrics_group_, ZET_METRIC_GROUP_CALCULATION_TYPE_METRIC_VALUES,
+            static_cast<size_t>(period.raw_data_end - period.raw_data_begin),
+            raw_metrics.data() + period.raw_data_begin, &num_reports, &total_values_count, nullptr,
+            nullptr);
 
         if ((status != ZE_RESULT_SUCCESS) && (status != ZE_RESULT_WARNING_DROPPED_DATA)) {
           SPDLOG_DEBUG("Unable to calculate required data buffer size");
+          continue;
         }
 
-        *metrics_values_count = total_values_count;
+        *metrics_values_count += total_values_count;
       }
       inf.close();
       return;
@@ -826,15 +889,24 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
               " metrics will be processed without report reason information");
         }
 
-        // TODO: handle subdevices in case of implicit scaling
-        uint64_t time_span_between_clock_resets =
-            (it->second->metric_timer_mask_ == kMask64Bits)
-                ? 0
-                : (uint64_t)(((double)(it->second->metric_timer_mask_ + 1ull) *
-                              (double)static_cast<uint64_t>(NSEC_IN_SEC)) /
-                             (double)it->second->metric_timer_frequency_);
-
         std::lock_guard<std::mutex> file_lock(it->second->file_access_mutex_);
+
+        // The profiling thread is stopped, so the lock is not contended
+        std::lock_guard<std::mutex> time_sync_lock(it->second->time_sync_mutex_);
+        // TODO: handle subdevices in case of implicit scaling
+        // The sample timestamps and the sync points are of the same timer
+        const uint64_t time_span_between_clock_resets = MetricTimerSpan(*it->second);
+        const auto &time_sync_points = it->second->time_sync_points_;
+        pti::metrics::SampleTimeConverter time_converter(time_sync_points,
+                                                         time_span_between_clock_resets);
+        if (timestamp_metric_found &&
+            std::none_of(time_sync_points.begin(), time_sync_points.end(),
+                         [](const pti::metrics::TimeSyncPoint &p) { return p.has_time; })) {
+          SPDLOG_WARN(
+              "No time sync points were recorded for device {}, metric sample timestamps are "
+              "invalid (0)",
+              static_cast<const void *>(it->second->device_));
+        }
 
         // open input file stream where metrics data is saved
         std::ifstream inf =
@@ -853,11 +925,15 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
         uint64_t cur_sampling_ts = 0;
 
         uint32_t buffer_idx = 0;
-        // Read and process input file stream where metrics data is saved
-        while (!inf.eof()) {
-          inf.read(reinterpret_cast<char *>(raw_metrics.data()), file_size);
-
-          auto raw_size = static_cast<size_t>(inf.gcount());
+        // Processed per streamer period: the reports of a period come from another streamer, and
+        // the open sync point of the period places its samples on the right timer wraparound.
+        inf.read(reinterpret_cast<char *>(raw_metrics.data()), file_size);
+        const auto raw_data_size = static_cast<size_t>(inf.gcount());
+        for (const auto &period :
+             pti::metrics::GetStreamerPeriods(time_sync_points, raw_data_size)) {
+          time_converter.BeginStreamerPeriod(period.open_point);
+          const uint8_t *raw_data = raw_metrics.data() + period.raw_data_begin;
+          auto raw_size = static_cast<size_t>(period.raw_data_end - period.raw_data_begin);
           if (raw_size > 0) {
             // first call to Calculate metrics to capture the size of reports and values
             // buffers
@@ -865,7 +941,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
             uint32_t total_values_count = 0;
             ze_result_t status = zetMetricGroupCalculateMultipleMetricValuesExp(
                 it->second->metrics_group_, ZET_METRIC_GROUP_CALCULATION_TYPE_METRIC_VALUES,
-                raw_size, raw_metrics.data(), &num_reports, &total_values_count, nullptr, nullptr);
+                raw_size, raw_data, &num_reports, &total_values_count, nullptr, nullptr);
             if ((status != ZE_RESULT_SUCCESS) || (num_reports == 0) || (total_values_count == 0)) {
               SPDLOG_DEBUG("Unable to calculate metrics");
               continue;
@@ -878,7 +954,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
             // Second call to Calculate metrics to do the metrics calculations
             status = zetMetricGroupCalculateMultipleMetricValuesExp(
                 it->second->metrics_group_, ZET_METRIC_GROUP_CALCULATION_TYPE_METRIC_VALUES,
-                raw_size, raw_metrics.data(), &num_reports, &total_values_count, reports.data(),
+                raw_size, raw_data, &num_reports, &total_values_count, reports.data(),
                 values.data());
             if ((status != ZE_RESULT_SUCCESS) && (status != ZE_RESULT_WARNING_DROPPED_DATA)) {
               SPDLOG_DEBUG("Unable to calculate metrics");
@@ -939,14 +1015,23 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
                 }
                 cur_sampling_ts = ts;
 
+                // Where the sample is in the raw data, assuming that its reports are of one size
+                const uint64_t raw_data_offset =
+                    period.raw_data_begin +
+                    static_cast<uint64_t>(static_cast<double>(raw_size) * static_cast<double>(j) /
+                                          static_cast<double>(num_samples));
+                const uint64_t user_ts =
+                    timestamp_metric_found ? time_converter.ToUserTime(ts, raw_data_offset) : 0;
+
                 std::string str = "";
-                if (j != 0) str += ",";
+                // Not the first sample written, in any report and streamer period
+                if (buffer_idx != 0) str += ",";
                 str += " {\n\t\t\"args\": {\n";
 
                 // Walk through the metric list and add metric values to output buffer
                 for (size_t k = 0; k < metric_list.size(); k++) {
                   if (timestamp_metric_found && k == ts_idx) {
-                    metrics_values_buffer[buffer_idx++].ui64 = ts;
+                    metrics_values_buffer[buffer_idx++].ui64 = user_ts;
                   } else {
                     metrics_values_buffer[buffer_idx++].ui64 = v[k].value.ui64;
                   }
@@ -968,7 +1053,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
                 str += "\t\t\t\"ph\": \"C\",\n";
                 str += "\t\t\t\"pid\": 0,\n";
                 str += "\t\t\t\"tid\": 0,\n";
-                str += "\t\t\t\"ts\": " + std::to_string(ts / NSEC_IN_USEC) + "\n";
+                str += "\t\t\t\"ts\": " + std::to_string(user_ts / NSEC_IN_USEC) + "\n";
                 str += "\t\t}";
 
                 user_logger_->info(str);
@@ -1046,6 +1131,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
     pti_result result = CollectionInitialize(desc);
     PTI_ASSERT(result == PTI_SUCCESS);
 
+    uint64_t last_time_sync = 0;
+
     uint32_t interval = (sampling_interval == 0) ? kDefaultSamplingIntervalNs : sampling_interval;
     // TODO: Should there be a min and/or max?
 
@@ -1072,6 +1159,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
     if (!start_paused) {
       SPDLOG_DEBUG("Opening metric streamer for device: {}",
                    static_cast<const void *>(desc->device_));
+      AddTimeSyncPoint(*desc, pti::metrics::TimeSyncPointKind::kStreamerOpen);
+      last_time_sync = utils::GetTime();
       status = zetMetricStreamerOpen(desc->context_, desc->device_, desc->metrics_group_,
                                      &streamer_desc, desc->event_, &streamer);
       if (status != ZE_RESULT_SUCCESS) {
@@ -1112,6 +1201,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
 
           status = zetMetricStreamerClose(streamer);
           PTI_ASSERT(status == ZE_RESULT_SUCCESS);
+          AddTimeSyncPoint(*desc, pti::metrics::TimeSyncPointKind::kStreamerClosed);
           streamer_open = false;
         }
 
@@ -1127,6 +1217,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
         if (streamer_open == false) {
           SPDLOG_DEBUG("Opening metric streamer for device: {}",
                        static_cast<const void *>(desc->device_));
+          AddTimeSyncPoint(*desc, pti::metrics::TimeSyncPointKind::kStreamerOpen);
+          last_time_sync = utils::GetTime();
           status = zetMetricStreamerOpen(desc->context_, desc->device_, desc->metrics_group_,
                                          &streamer_desc, desc->event_, &streamer);
           if (status != ZE_RESULT_SUCCESS) {
@@ -1145,6 +1237,10 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
           }
           streamer_open = true;
         }
+        if (utils::GetTime() - last_time_sync >= kTimeSyncIntervalNs) {
+          AddTimeSyncPoint(*desc, pti::metrics::TimeSyncPointKind::kPeriodic);
+          last_time_sync = utils::GetTime();
+        }
         // Capture hw buffered raw data to local memory. Local memory is not written to disc
         // immediately, It is written to disc after a few hw buffer reads or if local buffer is not
         // empty but no data is captured from the hw buffer in this iteration
@@ -1162,6 +1258,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
                    static_cast<const void *>(desc->device_));
       status = zetMetricStreamerClose(streamer);
       PTI_ASSERT(status == ZE_RESULT_SUCCESS);
+      AddTimeSyncPoint(*desc, pti::metrics::TimeSyncPointKind::kStreamerClosed);
     }
 
     result = CollectionFinalize(std::move(desc));

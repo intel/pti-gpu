@@ -216,8 +216,7 @@ struct PtiViewRecordHandler {
 
   PtiViewRecordHandler()
       : get_new_buffer_(pti::view::defaults::DefaultBufferAllocation),
-        deliver_buffer_(pti::view::defaults::DefaultRecordParser),
-        user_provided_ts_func_ptr_(utils::GetRealTime) {
+        deliver_buffer_(pti::view::defaults::DefaultRecordParser) {
     // initially set logging level to warn
     // need to use warnings very carefully, only when absolutely necessary
     // as on Windows encountered it is INFO (taken from compiler define) by default (?)
@@ -267,7 +266,8 @@ struct PtiViewRecordHandler {
       }
       timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
       SPDLOG_INFO("\tClock Sync time (ns) set at: {}", sync_clocks_every_);
-      ts_shift_ = utils::ConversionFactorMonotonicRawToUnknownClock(user_provided_ts_func_ptr_);
+      ts_shift_ =
+          utils::ConversionFactorMonotonicRawToUnknownClock(utils::UserTimestampFunction().load());
     }
   }
 
@@ -363,9 +363,9 @@ struct PtiViewRecordHandler {
   inline pti_result RegisterTimestampCallback(pti_fptr_get_timestamp get_timestamp) {
     if (!get_timestamp) return pti_result::PTI_ERROR_BAD_ARGUMENT;
     const std::lock_guard<std::mutex> lock(timestamp_api_mtx_);
-    user_provided_ts_func_ptr_ = get_timestamp;
+    utils::SetUserTimestampFunction(get_timestamp);
     timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-    ts_shift_ = utils::ConversionFactorMonotonicRawToUnknownClock(user_provided_ts_func_ptr_);
+    ts_shift_ = utils::ConversionFactorMonotonicRawToUnknownClock(get_timestamp);
     return pti_result::PTI_SUCCESS;
   }
 
@@ -831,7 +831,7 @@ struct PtiViewRecordHandler {
     }
     return pti_result::PTI_ERROR_INTERNAL;
   }
-  inline uint64_t GetUserTimestamp() { return (*user_provided_ts_func_ptr_.load())(); }
+  inline uint64_t GetUserTimestamp() { return (*utils::UserTimestampFunction().load())(); }
 
   inline int64_t GetTimeShift() {
     const std::lock_guard<std::mutex> lock(timestamp_api_mtx_);
@@ -839,7 +839,8 @@ struct PtiViewRecordHandler {
     uint64_t now = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
     if ((now - timestamp_of_last_ts_shift_) > sync_clocks_every_) {
       timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-      ts_shift_ = utils::ConversionFactorMonotonicRawToUnknownClock(user_provided_ts_func_ptr_);
+      ts_shift_ =
+          utils::ConversionFactorMonotonicRawToUnknownClock(utils::UserTimestampFunction().load());
     }
     return ts_shift_;
   }
@@ -965,7 +966,6 @@ struct PtiViewRecordHandler {
   StringPool kernel_name_storage_;
   ViewBufferTable view_buffers_;
   pti::view::BufferConsumer consumer_ = {};  // Starts thread
-  std::atomic<pti_fptr_get_timestamp> user_provided_ts_func_ptr_ = nullptr;
   int64_t ts_shift_ = 0;  // conversion factor for switching from default clock to user provided
                           // one(defaults to monotonic raw)
   uint64_t timestamp_of_last_ts_shift_ = 0;  // every 1 second we recalculate time_shift_

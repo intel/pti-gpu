@@ -38,11 +38,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
@@ -157,6 +159,66 @@ inline int64_t ConversionFactorMonotonicRawToUnknownClock(
 }
 
 inline uint64_t GetTime() { return GetMonotonicRawTime(); }
+
+// The host clock in which PTI reports timestamps to the user (set with
+// ptiViewSetTimestampCallback). Kept outside of the view handler so that other
+// collectors (e.g. metrics) can use it without creating the view handler.
+struct UserClock {
+  fptr_get_timestamp_unknown_clock function = GetRealTime;
+  // Changes on every registration, also when the same function is registered again
+  uint64_t generation = 0;
+};
+
+namespace detail {
+struct UserClockRegistry {
+  std::atomic<fptr_get_timestamp_unknown_clock> function{GetRealTime};
+  uint64_t generation = 0;  // protected by mutex
+  std::mutex mutex;
+};
+
+// Never destroyed: the metrics profiling thread may use it while static objects are destroyed at
+// exit. A static pointer, so that leak detectors do not report it.
+inline UserClockRegistry& GetUserClockRegistry() {
+  static auto* const registry = new UserClockRegistry;
+  return *registry;
+}
+}  // namespace detail
+
+inline const std::atomic<fptr_get_timestamp_unknown_clock>& UserTimestampFunction() {
+  return detail::GetUserClockRegistry().function;
+}
+
+inline void SetUserTimestampFunction(fptr_get_timestamp_unknown_clock function) {
+  auto& registry = detail::GetUserClockRegistry();
+  const std::lock_guard<std::mutex> lock(registry.mutex);
+  registry.function.store(function);
+  ++registry.generation;
+}
+
+// The function together with its generation
+inline UserClock GetUserClock() {
+  auto& registry = detail::GetUserClockRegistry();
+  const std::lock_guard<std::mutex> lock(registry.mutex);
+  return {registry.function.load(), registry.generation};
+}
+
+// Measures the shift of the user clock from CLOCK_MONOTONIC_RAW (see
+// ConversionFactorMonotonicRawToUnknownClock) and the generation of the clock it is for. The user
+// function is called without the registry lock, so a registration during the measurement is
+// detected and the measurement repeated. False if the clock is registered again every time.
+inline bool MeasureUserClockShift(int64_t& shift, uint64_t& generation) {
+  constexpr int kMaxAttempts = 3;
+  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+    const UserClock user_clock = GetUserClock();
+    const int64_t measured = ConversionFactorMonotonicRawToUnknownClock(user_clock.function);
+    if (GetUserClock().generation == user_clock.generation) {
+      shift = measured;
+      generation = user_clock.generation;
+      return true;
+    }
+  }
+  return false;
+}
 
 // if enable_logging is false, the logger is set to console and it is off
 // if enable_loging is true
