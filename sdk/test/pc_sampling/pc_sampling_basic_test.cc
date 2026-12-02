@@ -8,12 +8,106 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <stdexcept>
 #include <vector>
 
 #include "pc_sampling/pti_pc_sampling_internal.h"
 #include "pc_sampling/pti_pc_sampling_raw_data_file.h"
 #include "pti/pti_pc_sampling.h"
 #include "utils/pti_filesystem.h"
+
+namespace {
+
+class ScopedKernelHandleSourceEnvironment {
+ public:
+  ScopedKernelHandleSourceEnvironment() {
+#if defined(_WIN32)
+    char* value = nullptr;
+    if (_dupenv_s(&value, nullptr, kName) != 0) {
+      throw std::runtime_error("Failed to read PC sampling kernel handle source environment");
+    }
+    std::unique_ptr<char, decltype(&std::free)> value_buffer(value, &std::free);
+    if (value_buffer != nullptr) {
+      saved_value_ = value_buffer.get();
+    }
+#else
+    const char* value = std::getenv(kName);
+    if (value != nullptr) {
+      saved_value_ = value;
+    }
+#endif
+  }
+
+  ~ScopedKernelHandleSourceEnvironment() { Set(saved_value_ ? saved_value_->c_str() : nullptr); }
+
+  void Set(const char* value) {
+#if defined(_WIN32)
+    EXPECT_EQ(_putenv_s(kName, value == nullptr ? "" : value), 0);
+#else
+    EXPECT_EQ(value == nullptr ? unsetenv(kName) : setenv(kName, value, 1), 0);
+#endif
+  }
+
+ private:
+  static constexpr const char* kName = "PTI_PC_SAMPLING_KERNEL_HANDLE_SOURCE";
+  std::optional<std::string> saved_value_;
+};
+
+}  // namespace
+
+TEST(PcSamplingBasicTest, KernelHandleTrackingModeParsesEnvironmentAndResolvesDefault) {
+  using pti::pc_sampling::KernelHandleTrackingMode;
+  struct ModeCase {
+    const char* value;
+    KernelHandleTrackingMode requested;
+    KernelHandleTrackingMode effective;
+    const char* name;
+  };
+  const ModeCase cases[] = {
+      {nullptr, KernelHandleTrackingMode::kAutomatic, KernelHandleTrackingMode::kTrackAsCreated,
+       "auto"},
+      {"", KernelHandleTrackingMode::kAutomatic, KernelHandleTrackingMode::kTrackAsCreated, "auto"},
+      {"auto", KernelHandleTrackingMode::kAutomatic, KernelHandleTrackingMode::kTrackAsCreated,
+       "auto"},
+      {"track_as_created", KernelHandleTrackingMode::kTrackAsCreated,
+       KernelHandleTrackingMode::kTrackAsCreated, "track_as_created"},
+      {"track_as_called", KernelHandleTrackingMode::kTrackAsCalled,
+       KernelHandleTrackingMode::kTrackAsCalled, "track_as_called"},
+      {"invalid", KernelHandleTrackingMode::kAutomatic, KernelHandleTrackingMode::kTrackAsCreated,
+       "auto"},
+  };
+  ScopedKernelHandleSourceEnvironment environment;
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.value == nullptr ? "<unset>" : test_case.value);
+    environment.Set(test_case.value);
+    const auto requested = pti::pc_sampling::GetKernelHandleTrackingMode();
+    EXPECT_EQ(requested, test_case.requested);
+    EXPECT_EQ(pti::pc_sampling::GetEffectiveKernelHandleTrackingMode(requested),
+              test_case.effective);
+    EXPECT_STREQ(pti::pc_sampling::KernelHandleTrackingModeToString(requested), test_case.name);
+  }
+}
+
+TEST(PcSamplingBasicTest, TrackAsCalledEnableRejectsWithoutPublishingHandle) {
+  ASSERT_EQ(ptiPcSamplingEnable(nullptr), PTI_ERROR_BAD_ARGUMENT);
+
+  ScopedKernelHandleSourceEnvironment environment;
+  environment.Set("track_as_called");
+  pti_pc_sampling_handle_t handle = nullptr;
+  EXPECT_EQ(ptiPcSamplingEnable(&handle), PTI_ERROR_NOT_IMPLEMENTED);
+  EXPECT_EQ(handle, nullptr);
+  if (handle != nullptr) {
+    EXPECT_EQ(ptiPcSamplingDisable(handle), PTI_SUCCESS);
+  }
+}
+
+TEST(PcSamplingBasicTest, KernelHandleResolverRejectsTrackAsCalled) {
+  pti::pc_sampling::KernelHandleResolver resolver;
+  EXPECT_EQ(resolver.Start(pti::pc_sampling::KernelHandleTrackingMode::kTrackAsCalled),
+            PTI_ERROR_NOT_IMPLEMENTED);
+  EXPECT_EQ(resolver.Stop(), PTI_SUCCESS);
+}
 
 TEST(PcSamplingBasicTest, EnableRejectsNullHandle) {
   EXPECT_EQ(ptiPcSamplingEnable(nullptr), PTI_ERROR_BAD_ARGUMENT);

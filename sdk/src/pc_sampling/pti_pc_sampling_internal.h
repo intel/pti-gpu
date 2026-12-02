@@ -36,11 +36,11 @@
 #include <vector>
 
 #include "lz_api_tracing_api_loader.h"
-#include "pti/pti_callback.h"
 #include "pti/pti_metrics.h"
 #include "pti/pti_pc_sampling.h"
 #include "pti_pc_sampling_aggregator.h"
 #include "pti_pc_sampling_collector.h"
+#include "pti_pc_sampling_kernel_handle_resolver.h"
 #include "pti_pc_sampling_l0.h"
 #include "pti_pc_sampling_raw_data_file.h"
 #include "utils/pti_string_pool.h"
@@ -346,8 +346,6 @@ class KernelInfoStorage {
   /**
    * @brief Add kernel information with a raw base address to the storage.
    *
-   * Thread-safe: uses write lock.
-   *
    * @param[in] info   The kernel binary info to store
    */
   void Add(KernelBinaryInfo info) {
@@ -355,6 +353,74 @@ class KernelInfoStorage {
     const uint64_t key = info.kernel_base_address_;
     info.kernel_base_address_ = NormalizeKernelAddress(key, address_mask_);
     kernel_info_map_[key] = std::make_unique<KernelBinaryInfo>(std::move(info));
+  }
+
+  void Record(ze_kernel_handle_t kernel_handle, ze_module_handle_t module_handle,
+              ze_device_handle_t device_handle) {
+    KernelBinaryInfo kernel_info;
+    kernel_info.kernel_handle_ = reinterpret_cast<pti_backend_kernel_t>(kernel_handle);
+    kernel_info.module_handle_ = reinterpret_cast<pti_backend_module_t>(module_handle);
+    kernel_info.device_handle_ = reinterpret_cast<pti_device_handle_t>(device_handle);
+    kernel_info.kernel_name_ = ResolveKernelName(kernel_handle);
+
+    SPDLOG_DEBUG("{}: kernel created - handle: {}, name: {}, module: {}, device: {}", __FUNCTION__,
+                 static_cast<void*>(kernel_handle), kernel_info.kernel_name_,
+                 static_cast<void*>(module_handle), static_cast<void*>(device_handle));
+
+    if (kernel_handle != nullptr) {
+      using ZexKernelGetBaseAddressFn = ze_result_t (*)(ze_kernel_handle_t, uint64_t*);
+
+      static ZexKernelGetBaseAddressFn get_base_addr = []() -> ZexKernelGetBaseAddressFn {
+        ze_driver_handle_t driver = nullptr;
+        uint32_t count = 1;
+        if (zeDriverGet(&count, &driver) != ZE_RESULT_SUCCESS || driver == nullptr) {
+          SPDLOG_WARN("KernelInfoStorage::Record: Failed to get driver handle");
+          return nullptr;
+        }
+
+        ZexKernelGetBaseAddressFn fn = nullptr;
+        ze_result_t status = zeDriverGetExtensionFunctionAddress(driver, "zexKernelGetBaseAddress",
+                                                                 reinterpret_cast<void**>(&fn));
+        if (status != ZE_RESULT_SUCCESS || fn == nullptr) {
+          SPDLOG_WARN("KernelInfoStorage::Record: zexKernelGetBaseAddress extension not available");
+          return nullptr;
+        }
+        return fn;
+      }();
+
+      if (get_base_addr != nullptr) {
+        uint64_t base_address = 0;
+        ze_result_t status = get_base_addr(kernel_handle, &base_address);
+        if (status != ZE_RESULT_SUCCESS) {
+          SPDLOG_WARN("{}: zexKernelGetBaseAddress failed with status {:#x}", __FUNCTION__,
+                      static_cast<uint32_t>(status));
+        } else {
+          kernel_info.kernel_base_address_ = base_address;
+          SPDLOG_DEBUG("{}: kernel base address {:#x} for '{}'", __FUNCTION__, base_address,
+                       kernel_info.kernel_name_);
+        }
+      } else {
+        SPDLOG_WARN("{}: zexKernelGetBaseAddress extension not available, skipping kernel '{}'",
+                    __FUNCTION__, kernel_info.kernel_name_);
+      }
+
+      size_t kernel_size = 0;
+      ze_result_t status = ZE_RESULT_SUCCESS;
+      auto* ze_kernel_get_binary_exp = pti::PtiLzTracerLoader::Instance().zeKernelGetBinaryExp_;
+      if (ze_kernel_get_binary_exp) {
+        status = ze_kernel_get_binary_exp(kernel_handle, &kernel_size, nullptr);
+      } else {
+        status = ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+      }
+      if (status != ZE_RESULT_SUCCESS) {
+        SPDLOG_DEBUG("{}: zeKernelGetBinaryExp failed with status {:#x}", __FUNCTION__,
+                     static_cast<uint32_t>(status));
+      } else {
+        kernel_info.kernel_binary_size_ = kernel_size;
+      }
+    }
+
+    Add(std::move(kernel_info));
   }
 
   /**
@@ -378,17 +444,11 @@ class KernelInfoStorage {
     return std::nullopt;
   }
 
-  /**
-   * @brief Get the number of stored kernel infos.
-   */
   size_t Size() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     return kernel_info_map_.size();
   }
 
-  /**
-   * @brief Clear all stored kernel information.
-   */
   void Clear() {
     std::lock_guard<std::shared_mutex> lock(mutex_);
     kernel_info_map_.clear();
@@ -407,117 +467,13 @@ class KernelInfoStorage {
 };
 
 //-----------------------------------------------------------------------------
-// Kernel Callback Implementation
-//-----------------------------------------------------------------------------
-
-/**
- * @brief Callback function invoked when a kernel is created.
- *
- * Extracts kernel binary information (base address, module size, name)
- * and stores it for later correlation with PC samples.
- *
- * @param[in] domain              Callback domain (must be PTI_CB_DOMAIN_DRIVER_KERNEL_CREATED)
- * @param[in] api_group           API group identifier (unused)
- * @param[in] api_id              API identifier (unused)
- * @param[in] ctx                 Backend context (unused)
- * @param[in] cb_data             Callback data, must be cast to pti_callback_kernel_data*
- * @param[in] user_data           User data passed during subscription (unused)
- * @param[in] instance_user_data  Per-instance user data (unused)
- */
-inline void KernelCreatedCallback(pti_callback_domain domain, pti_api_group_id /*api_group*/,
-                                  uint32_t /*api_id*/, pti_backend_ctx_t /*ctx*/, void* cb_data,
-                                  void* /*user_data*/, void** /*instance_user_data*/) {
-  // Filter for kernel created domain only
-  if (domain != PTI_CB_DOMAIN_DRIVER_KERNEL_CREATED) {
-    return;
-  }
-
-  auto* data = static_cast<pti_callback_kernel_data*>(cb_data);
-  if (data == nullptr) {
-    SPDLOG_ERROR("{}: callback data is null", __FUNCTION__);
-    return;
-  }
-
-  // Only process EXIT phase where the kernel handle is valid and call succeeded
-  if (data->_phase != PTI_CB_PHASE_API_EXIT || data->_return_code != ZE_RESULT_SUCCESS) {
-    return;
-  }
-
-  // Initialize kernel info with data from callback
-  KernelBinaryInfo kernel_info;
-  kernel_info.kernel_handle_ = data->_device_kernel_handle;
-  kernel_info.module_handle_ = data->_module_handle;
-  kernel_info.device_handle_ = data->_device_handle;
-  const auto kernel_handle = reinterpret_cast<ze_kernel_handle_t>(data->_device_kernel_handle);
-  kernel_info.kernel_name_ = ResolveKernelName(kernel_handle);
-
-  SPDLOG_DEBUG("{}: kernel created - handle: {}, name: {}, module: {}, device: {}", __FUNCTION__,
-               static_cast<void*>(data->_device_kernel_handle), kernel_info.kernel_name_,
-               static_cast<void*>(data->_module_handle), static_cast<void*>(data->_device_handle));
-
-  // Query kernel base address using extension function
-  if (kernel_handle != nullptr) {
-    using ZexKernelGetBaseAddressFn = ze_result_t (*)(ze_kernel_handle_t, uint64_t*);
-
-    // Initialize extension function pointer only once (thread-safe in C++11+)
-    static ZexKernelGetBaseAddressFn get_base_addr = []() -> ZexKernelGetBaseAddressFn {
-      ze_driver_handle_t driver = nullptr;
-      uint32_t count = 1;
-      if (zeDriverGet(&count, &driver) != ZE_RESULT_SUCCESS || driver == nullptr) {
-        SPDLOG_WARN("KernelCreatedCallback: Failed to get driver handle");
-        return nullptr;
-      }
-
-      ZexKernelGetBaseAddressFn fn = nullptr;
-      ze_result_t status = zeDriverGetExtensionFunctionAddress(driver, "zexKernelGetBaseAddress",
-                                                               reinterpret_cast<void**>(&fn));
-
-      if (status != ZE_RESULT_SUCCESS || fn == nullptr) {
-        SPDLOG_WARN("KernelCreatedCallback: zexKernelGetBaseAddress extension not available");
-        return nullptr;
-      }
-      return fn;
-    }();
-
-    if (get_base_addr != nullptr) {
-      uint64_t base_address = 0;
-      ze_result_t status = get_base_addr(kernel_handle, &base_address);
-      if (status != ZE_RESULT_SUCCESS) {
-        SPDLOG_WARN("{}: zexKernelGetBaseAddress failed with status {:#x}", __FUNCTION__,
-                    static_cast<uint32_t>(status));
-      } else {
-        kernel_info.kernel_base_address_ = base_address;
-        SPDLOG_DEBUG("{}: kernel base address {:#x} for '{}'", __FUNCTION__, base_address,
-                     kernel_info.kernel_name_);
-      }
-    } else {
-      SPDLOG_WARN("{}: zexKernelGetBaseAddress extension not available, skipping kernel '{}'",
-                  __FUNCTION__, kernel_info.kernel_name_);
-    }
-
-    size_t kernel_size = 0;
-    ze_result_t status = ZE_RESULT_SUCCESS;
-    auto* ze_kernel_get_binary_exp = pti::PtiLzTracerLoader::Instance().zeKernelGetBinaryExp_;
-    if (ze_kernel_get_binary_exp) {
-      status = ze_kernel_get_binary_exp(kernel_handle, &kernel_size, nullptr);
-    } else {
-      status = ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
-    }
-    if (status != ZE_RESULT_SUCCESS) {
-      SPDLOG_DEBUG("{}: zeKernelGetBinaryExp failed with status {:#x}", __FUNCTION__,
-                   static_cast<uint32_t>(status));
-    } else {
-      kernel_info.kernel_binary_size_ = kernel_size;
-    }
-  }
-
-  // Store the kernel info for later use
-  KernelInfoStorage::Instance().Add(std::move(kernel_info));
-}
-
-//-----------------------------------------------------------------------------
 // Handle Storage and Management
 //-----------------------------------------------------------------------------
+
+inline void RecordKernelInfo(ze_kernel_handle_t kernel, ze_module_handle_t module,
+                             ze_device_handle_t device) {
+  KernelInfoStorage::Instance().Record(kernel, module, device);
+}
 
 /**
  * @brief Singleton storage for PC sampling handle.
@@ -563,6 +519,12 @@ class PtiPcSamplingHandleStorage {
     if (handle_ != nullptr) {
       SPDLOG_ERROR("{}: only one PC sampling handle can be enabled at a time", __FUNCTION__);
       return PTI_ERROR_PC_SAMPLING_ALREADY_ENABLED;
+    }
+
+    const auto tracking_mode = GetEffectiveKernelHandleTrackingMode(GetKernelHandleTrackingMode());
+    if (tracking_mode == KernelHandleTrackingMode::kTrackAsCalled) {
+      SPDLOG_ERROR("{}: tracking kernel handles when called is not implemented", __FUNCTION__);
+      return PTI_ERROR_NOT_IMPLEMENTED;
     }
 
     std::unordered_map<pti_device_handle_t, ze_driver_handle_t> supported_device_driver_map;
@@ -655,32 +617,12 @@ class PtiPcSamplingHandleStorage {
     pti_pc_sampling_handle_t new_handle = collection_handle.get();
     handle_ = std::move(collection_handle);
 
-    // Subscribe to kernel creation callbacks to track kernel binary info
-    pti_result callback_result =
-        ptiCallbackSubscribe(&callback_subscriber_, &KernelCreatedCallback, nullptr);
-    if (callback_result != PTI_SUCCESS) {
-      SPDLOG_ERROR("{}: ptiCallbackSubscribe failed with result {}", __FUNCTION__,
-                   static_cast<uint32_t>(callback_result));
+    const pti_result resolver_result = kernel_handle_resolver_.Start(tracking_mode);
+    if (resolver_result != PTI_SUCCESS) {
       KernelInfoStorage::Instance().Clear();
       handle_.reset();
       ptiMetricsDisable(nullptr);
-      return callback_result;
-    }
-
-    // Enable the kernel created domain (EXIT phase only)
-    callback_result =
-        ptiCallbackEnableDomain(callback_subscriber_, PTI_CB_DOMAIN_DRIVER_KERNEL_CREATED,
-                                0,   // api_enter = false
-                                1);  // api_exit = true
-    if (callback_result != PTI_SUCCESS) {
-      SPDLOG_ERROR("{}: ptiCallbackEnableDomain failed with result {}", __FUNCTION__,
-                   static_cast<uint32_t>(callback_result));
-      ptiCallbackUnsubscribe(callback_subscriber_);
-      callback_subscriber_ = nullptr;
-      KernelInfoStorage::Instance().Clear();
-      handle_.reset();
-      ptiMetricsDisable(nullptr);
-      return callback_result;
+      return resolver_result;
     }
 
     *handle = new_handle;
@@ -704,21 +646,7 @@ class PtiPcSamplingHandleStorage {
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
-    pti_result result = PTI_SUCCESS;
-    // Cleanup callback subscription
-    if (callback_subscriber_ != nullptr) {
-      result = ptiCallbackDisableDomain(callback_subscriber_, PTI_CB_DOMAIN_DRIVER_KERNEL_CREATED);
-      if (result != PTI_SUCCESS) {
-        SPDLOG_ERROR("{}: ptiCallbackDisableDomain failed with result {}", __FUNCTION__,
-                     static_cast<uint32_t>(result));
-      }
-      result = ptiCallbackUnsubscribe(callback_subscriber_);
-      if (result != PTI_SUCCESS) {
-        SPDLOG_ERROR("{}: ptiCallbackUnsubscribe failed with result {}", __FUNCTION__,
-                     static_cast<uint32_t>(result));
-      }
-      callback_subscriber_ = nullptr;
-    }
+    const pti_result result = kernel_handle_resolver_.Stop();
 
     // Clear kernel info storage
     KernelInfoStorage::Instance().Clear();
@@ -777,7 +705,7 @@ class PtiPcSamplingHandleStorage {
   PtiPcSamplingHandleStorage& operator=(const PtiPcSamplingHandleStorage&) = delete;
 
   std::unique_ptr<_pti_pc_sampling_handle_t> handle_;
-  pti_callback_subscriber_handle callback_subscriber_ = nullptr;
+  KernelHandleResolver kernel_handle_resolver_;
   mutable std::shared_mutex device_metric_group_map_mutex_;
   std::unordered_map<pti_device_handle_t, ze_driver_handle_t> device_driver_map_;
 };
