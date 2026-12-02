@@ -199,7 +199,10 @@ class PtiMetricsProfiler {
                                            std::memory_order_release);
 
         cv_pause_.notify_one();
-        it->second->profiling_thread_->join();
+        // A query profiler has no profiling thread
+        if (it->second->profiling_thread_ && it->second->profiling_thread_->joinable()) {
+          it->second->profiling_thread_->join();
+        }
         it->second->profiling_thread_.reset();
         it->second->metric_file_stream_.close();
       }

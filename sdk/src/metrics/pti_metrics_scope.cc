@@ -7,6 +7,7 @@
 #include <pti/pti_metrics_scope.h>
 #include <spdlog/spdlog.h>
 
+#include <cstddef>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
@@ -135,8 +136,8 @@ void CollectQueryDataForKernel(pti_scope_collection_handle_t scope_collection_ha
   }
 
   // Create kernel data record
-  auto kernel_data =
-      CreateKernelMetricData(kernel_id, kernel_name, raw_data.data(), raw_data.size(), queue);
+  auto kernel_data = CreateKernelMetricData(scope_collection_handle->kernel_names_, kernel_id,
+                                            kernel_name, raw_data.data(), raw_data.size(), queue);
 
   if (!kernel_data) {
     SPDLOG_DEBUG(
@@ -147,14 +148,14 @@ void CollectQueryDataForKernel(pti_scope_collection_handle_t scope_collection_ha
   }
 
   // Store the data in buffer
-  bool success =
-      StoreKernelData(scope_collection_handle, device, std::move(kernel_data), raw_data.size());
+  bool success = StoreKernelData(scope_collection_handle, device, std::move(kernel_data));
   if (success) {
     SPDLOG_TRACE(
         "CollectQueryDataForKernel: Successfully collected {} bytes of metric data for kernel: {}",
         raw_data.size(), kernel_name);
   } else {
-    SPDLOG_WARN(
+    // The buffer already warned once if the record is larger than the whole budget
+    SPDLOG_DEBUG(
         "CollectQueryDataForKernel: Failed to store metric data for kernel ID {} on device {}; "
         "record dropped",
         kernel_id, static_cast<void*>(device));
@@ -267,6 +268,7 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     // Set up the scope collection handle with all requested devices
     scope_collection_handle->requested_devices_.clear();
     scope_collection_handle->failed_devices_.clear();
+    scope_collection_handle->available_devices_ = available_device_handles;
     scope_collection_handle->metrics_group_handles_.clear();
 
     // Stop any profilers from a previous Configure before clearing them.
@@ -281,7 +283,6 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     }
     scope_collection_handle->query_profilers_.clear();
 
-    scope_collection_handle->next_buffer_ids_.clear();
     scope_collection_handle->collected_metrics_group_name_ = nullptr;
     scope_collection_handle->requested_metric_indices_.clear();
     scope_collection_handle->requested_metric_names_.clear();
@@ -289,6 +290,9 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     scope_collection_handle->requested_value_types_.clear();
     scope_collection_handle->is_configured_ = false;
 
+    if (scope_collection_handle->buffer_manager_) {
+      scope_collection_handle->buffer_manager_->WarnIfUncalculated();
+    }
     scope_collection_handle->buffer_manager_ =
         std::make_unique<PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer>>();
 
@@ -352,7 +356,7 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     // Default buffer size when caller doesn't set one explicitly.
     // ptiMetricsScopeSetCollectionBufferSize can override; calling it is optional.
     if (scope_collection_handle->configured_buffer_size_ == 0) {
-      scope_collection_handle->configured_buffer_size_ = kMinCollectionBufferSize;
+      scope_collection_handle->configured_buffer_size_ = kDefaultCollectionBufferSize;
     }
 
     // Profilers/buffers are built lazily on first kernel append per device.
@@ -387,25 +391,23 @@ pti_result ptiMetricsScopeQueryCollectionBufferSize(
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
+    if (!estimated_buffer_size) {
+      return PTI_ERROR_BAD_ARGUMENT;
+    }
+
     if (!scope_collection_handle->is_configured_) {
       return PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION;
     }
 
     // TODO: as soon as there is Level-Zero API that allows to Query metrcis recornd size
     // - we should use it here
-    size_t estimated_per_scope = kEstimatedSizeOfRawRecord;
+    // Matches the per-record cost charged by PtiMetricsScopeBuffer
+    size_t estimated_per_scope = kEstimatedSizeOfRawRecord + kRecordBookkeepingSize;
 
-    if (scopes_number > kMaxNumberOfRawRecordsPerCollectionBuffer) {
-      SPDLOG_WARN(
-          "ptiMetricsScopeQueryCollectionBufferSize: Requested scopes_number ({}) exceeds "
-          "maximum per buffer ({}). Capping to maximum.",
-          scopes_number, kMaxNumberOfRawRecordsPerCollectionBuffer);
-      scopes_number = kMaxNumberOfRawRecordsPerCollectionBuffer;
-      return PTI_WARN_METRICS_SCOPE_PARTIAL_BUFFER;
-    }
-
-    PTI_ASSERT(scopes_number <= kMaxNumberOfRawRecordsPerCollectionBuffer);
-    size_t buffer_size = scopes_number * estimated_per_scope;
+    // Compared by division so a huge scopes_number cannot overflow
+    size_t buffer_size = (scopes_number > kMaxCollectionBufferSize / estimated_per_scope)
+                             ? kMaxCollectionBufferSize
+                             : scopes_number * estimated_per_scope;
 
     *estimated_buffer_size =
         (buffer_size > kMinCollectionBufferSize) ? buffer_size : kMinCollectionBufferSize;
@@ -421,11 +423,11 @@ pti_result ptiMetricsScopeQueryCollectionBufferSize(
 
 /**
  * @brief Set the collection buffer size to be used during collection
- * Note: As soon as the first such buffer is full, PTI will allocate a second one and so on.
+ * Note: The size limits the memory used per device; when a device's buffer is full, its oldest
+ * records are overwritten.
  *
  * @param[in] scope_collection_handle        Scope collection handle
- * @param[in] buffer_size                    Size of the collection buffer in bytes for later
- * allocation
+ * @param[in] buffer_size                    Size of each device's collection buffer in bytes
  *
  * @return pti_result
  */
@@ -459,9 +461,17 @@ pti_result ptiMetricsScopeSetCollectionBufferSize(
           buffer_size, kMinCollectionBufferSize);
       buffer_size = kMinCollectionBufferSize;
     }
+    if (buffer_size > kMaxCollectionBufferSize) {
+      SPDLOG_WARN(
+          "ptiMetricsScopeSetCollectionBufferSize: requested size {} above maximum {}, "
+          "clamping",
+          buffer_size, kMaxCollectionBufferSize);
+      buffer_size = kMaxCollectionBufferSize;
+    }
 
     // Profilers and per-device buffers are created lazily on first kernel
-    // append, so there's nothing to pre-allocate here.
+    // append; existing buffers take the new size at the next StartCollection.
+    std::lock_guard<std::mutex> data_lock(scope_collection_handle->data_mutex_);
     scope_collection_handle->configured_buffer_size_ = buffer_size;
     return PTI_SUCCESS;
   } catch (const std::exception& e) {
@@ -533,7 +543,42 @@ pti_result ptiMetricsScopeStartCollection(pti_scope_collection_handle_t scope_co
       return result;
     }
 
-    scope_collection_handle->is_collection_active_ = true;
+    // Callbacks store nothing until is_collection_active_ is set, so the previous
+    // collection is only discarded once this Start can no longer fail. Both happen under
+    // data_mutex_ so a concurrent loss-count query never sees the reset counts as final.
+    pti_result buffer_result = PTI_SUCCESS;
+    {
+      std::lock_guard<std::mutex> data_lock(scope_collection_handle->data_mutex_);
+      if (scope_collection_handle->buffer_manager_) {
+        // Every profiled device gets a buffer, so a device that collects nothing still shows up
+        const auto& profiled_devices = scope_collection_handle->auto_detect_mode_
+                                           ? scope_collection_handle->available_devices_
+                                           : scope_collection_handle->requested_devices_;
+        for (pti_device_handle_t device : profiled_devices) {
+          scope_collection_handle->buffer_manager_->RegisterDevice(device);
+          buffer_result = scope_collection_handle->buffer_manager_->CreateBuffer(
+              scope_collection_handle->configured_buffer_size_, device);
+          if (buffer_result != PTI_SUCCESS) {
+            SPDLOG_WARN("ptiMetricsScopeStartCollection: no buffer for device {}: {}",
+                        static_cast<void*>(device), static_cast<int>(buffer_result));
+            break;
+          }
+        }
+        // A failed Start keeps the previous collection, so it is reset only on success
+        if (buffer_result == PTI_SUCCESS) {
+          scope_collection_handle->buffer_manager_->StartNewCollection(
+              scope_collection_handle->configured_buffer_size_);
+        }
+      }
+      if (buffer_result == PTI_SUCCESS) {
+        scope_collection_handle->is_collection_active_ = true;
+      }
+    }
+    if (buffer_result != PTI_SUCCESS) {
+      ptiCallbackUnsubscribe(scope_collection_handle->callback_subscriber_);
+      scope_collection_handle->callback_subscriber_ = 0;
+      return buffer_result;
+    }
 
     SPDLOG_TRACE(
         "ptiMetricsScopeStartCollection: Scope metrics collection started with callback "
@@ -575,10 +620,6 @@ static pti_result InternalMetricsScopeStopCollectionNoHandleCheck(
                   static_cast<int>(result));
     }
     scope_collection_handle->callback_subscriber_ = 0;
-    // Finalize current buffer for all devices
-    if (scope_collection_handle->buffer_manager_) {
-      scope_collection_handle->buffer_manager_->FinalizeAllCurrentBuffers();
-    }
 
     scope_collection_handle->is_collection_active_ = false;
     SPDLOG_TRACE("{}: Scope metrics collection stopped and callback unregistered", __func__);
@@ -704,7 +745,7 @@ pti_result ptiMetricsScopeGetCollectionBuffersCount(
     }
 
     if (scope_collection_handle->is_collection_active_) {
-      return PTI_ERROR_METRICS_COLLECTION_NOT_DISABLED;
+      return PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED;
     }
 
     if (!scope_collection_handle->buffer_manager_) {
@@ -727,13 +768,14 @@ pti_result ptiMetricsScopeGetCollectionBuffersCount(
 
 /**
  * @brief Get the collection buffer of the specified index and its size
- * Note: The size might be handy for future usage when such buffers might be stored by the user
- * for fully offline processing.
+ * Note: The returned buffer is an opaque handle to be passed to other MetricsScope functions;
+ * it must not be dereferenced.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[in] buffer_index                   Index of the collection buffer to retrieve
- * @param[out] buffer                        Pointer to store the collection buffer address
- * @param[out] buffer_size                   Pointer to store the collection buffer size in bytes
+ * @param[out] buffer                        Pointer to store the collection buffer handle
+ * @param[out] buffer_size                   Pointer to store the used size of the collection
+ * buffer in bytes
  *
  * @return pti_result
  */
@@ -756,13 +798,17 @@ pti_result ptiMetricsScopeGetCollectionBuffer(pti_scope_collection_handle_t scop
 
     std::lock_guard<std::mutex> lock(scope_collection_handle->data_mutex_);
 
+    if (scope_collection_handle->is_collection_active_) {
+      return PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED;
+    }
+
     PtiMetricsScopeBuffer* target_buffer =
         scope_collection_handle->buffer_manager_->GetBuffer(buffer_index);
     if (!target_buffer) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
-    *buffer = target_buffer->GetRawBuffer();
+    *buffer = target_buffer->GetHandle();
     *buffer_size = target_buffer->GetUsedSize();
 
     return PTI_SUCCESS;
@@ -811,8 +857,12 @@ pti_result ptiMetricsScopeGetCollectionBufferProperties(
 
     std::lock_guard<std::mutex> lock(scope_collection_handle->data_mutex_);
 
+    if (scope_collection_handle->is_collection_active_) {
+      return PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED;
+    }
+
     PtiMetricsScopeBuffer* found_buffer =
-        scope_collection_handle->buffer_manager_->FindBufferByRawPointer(collection_buffer);
+        scope_collection_handle->buffer_manager_->FindBufferByHandle(collection_buffer);
     if (!found_buffer) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
@@ -862,17 +912,23 @@ pti_result ptiMetricsScopeQueryMetricsBufferSize(
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
+    if (!scope_collection_handle->buffer_manager_) {
+      return PTI_ERROR_BAD_ARGUMENT;
+    }
+
     std::lock_guard<std::mutex> lock(scope_collection_handle->data_mutex_);
 
+    if (scope_collection_handle->is_collection_active_) {
+      return PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED;
+    }
+
     PtiMetricsScopeBuffer* found_buffer =
-        scope_collection_handle->buffer_manager_->FindBufferByRawPointer(collection_buffer);
+        scope_collection_handle->buffer_manager_->FindBufferByHandle(collection_buffer);
     if (!found_buffer) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
     *records_count = found_buffer->GetRecordCount();
-    // this is indeed self-check.
-    PTI_ASSERT(*records_count <= kMaxNumberOfRawRecordsPerCollectionBuffer);
     if (*records_count == 0) {
       *required_metrics_buffer_size = 0;
       return PTI_SUCCESS;
@@ -908,24 +964,12 @@ pti_result ptiMetricsScopeQueryMetricsBufferSize(
   }
 }
 
-/**
- * @brief Calculate metrics from collection data and populate into user-provided metrics buffer
- * Usage:   The user must first call ptiMetricsScopeQueryMetricsBufferSize to determine
- *          the required metrics buffer size, then allocate the metrics buffer and call this
- * function.
- *
- * @param[in] scope_collection_handle        Scope collection handle
- * @param[in] collection_buffer              Collection buffer containing raw metrics data
- * @param[in] metrics_buffer                 User metrics buffer for storing records
- * @param[in] metrics_buffer_size            Size of metrics_buffer in bytes
- * @param[out] records_count                 Number of records that will be/were written to the
- * metrics buffer
- *
- * @return pti_result
- */
-pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_collection_handle,
-                                           void* collection_buffer, void* metrics_buffer,
-                                           size_t metrics_buffer_size, size_t* records_count) {
+// Shared by both Calculate functions. lost_records is optional: ptiMetricsScopeCalculateMetrics
+// passes nullptr
+static pti_result CalculateMetricsImpl(pti_scope_collection_handle_t scope_collection_handle,
+                                       void* collection_buffer, void* metrics_buffer,
+                                       size_t metrics_buffer_size, size_t* records_count,
+                                       size_t* lost_records) {
   try {
     if (!IsOurHandle(scope_collection_handle)) {
       SPDLOG_DEBUG("{}: could not find a scope_collection_handle", __func__);
@@ -933,7 +977,9 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
     }
 
     // TODO: Validate collection_buffer - that it is indeed our buffer
-    if (!collection_buffer || !metrics_buffer || !records_count) {
+    // metrics_buffer is checked once the buffer is known to hold records: for an empty buffer
+    // Query reports 0 bytes, so a client following it passes no metrics buffer
+    if (!collection_buffer || !records_count) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
@@ -952,7 +998,27 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
 
     if (total_records == 0) {
       *records_count = 0;
-      return PTI_ERROR_METRICS_SCOPE_INVALID_COLLECTION_BUFFER;
+      if (lost_records) {
+        *lost_records = 0;
+      }
+      std::lock_guard<std::mutex> lock(scope_collection_handle->data_mutex_);
+      PtiMetricsScopeBuffer* empty_buffer =
+          scope_collection_handle->buffer_manager_->FindBufferByHandle(collection_buffer);
+      if (!empty_buffer) {
+        return PTI_ERROR_BAD_ARGUMENT;
+      }
+      // Tells "PTI could not collect on this device" apart from "no kernels ran"
+      if (scope_collection_handle->failed_devices_.count(empty_buffer->GetDeviceHandle()) != 0) {
+        return PTI_ERROR_METRICS_ENABLE_FAILED;
+      }
+      if (lost_records) {
+        *lost_records = empty_buffer->GetLostCount();
+      }
+      return PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER;
+    }
+
+    if (!metrics_buffer) {
+      return PTI_ERROR_BAD_ARGUMENT;
     }
 
     // Calculate size per record
@@ -987,7 +1053,7 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
 
     // Find the buffer
     PtiMetricsScopeBuffer* found_buffer =
-        scope_collection_handle->buffer_manager_->FindBufferByRawPointer(collection_buffer);
+        scope_collection_handle->buffer_manager_->FindBufferByHandle(collection_buffer);
     if (!found_buffer) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
@@ -1013,7 +1079,8 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
 
     // Process each kernel record, ensuring we do not overflow the buffer
     size_t records_written = 0;
-    for (size_t i = 0; i < total_records; ++i) {
+    // The records array is sized for records_that_fit; going further overwrites metric values
+    for (size_t i = 0; i < records_that_fit; ++i) {
       uint8_t* next_pos = ProcessSingleRecord(scope_collection_handle, found_buffer, records,
                                               metric_group, i, current_pos);
       if ((next_pos - buffer_ptr) > static_cast<ptrdiff_t>(metrics_buffer_size)) {
@@ -1025,6 +1092,10 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
     }
 
     *records_count = records_written;
+    found_buffer->MarkCalculated(records_written);
+    if (lost_records) {
+      *lost_records = found_buffer->GetLostCount();
+    }
 
     // Return a warning if we couldn't fit all records
     if (records_written < total_records) {
@@ -1035,7 +1106,50 @@ pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_c
   } catch (const std::exception& e) {
     LogException(e);
     return PTI_ERROR_INTERNAL;
+  } catch (...) {
+    return PTI_ERROR_INTERNAL;
   }
+}
+
+/**
+ * @brief Calculate metrics from collection data and populate into user-provided metrics buffer
+ * Usage:   The user must first call ptiMetricsScopeQueryMetricsBufferSize to determine
+ *          the required metrics buffer size, then allocate the metrics buffer and call this
+ * function.
+ *
+ * @param[in] scope_collection_handle        Scope collection handle
+ * @param[in] collection_buffer              Collection buffer containing raw metrics data
+ * @param[in] metrics_buffer                 User metrics buffer for storing records
+ * @param[in] metrics_buffer_size            Size of metrics_buffer in bytes
+ * @param[out] records_count                 Number of records that will be/were written to the
+ * metrics buffer
+ *
+ * @return pti_result
+ */
+pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_collection_handle,
+                                           void* collection_buffer, void* metrics_buffer,
+                                           size_t metrics_buffer_size, size_t* records_count) {
+  return CalculateMetricsImpl(scope_collection_handle, collection_buffer, metrics_buffer,
+                              metrics_buffer_size, records_count, nullptr);
+}
+
+/**
+ * @brief Calculate metrics like ptiMetricsScopeCalculateMetrics and report the records lost on
+ * the buffer's device in the last collection
+ *
+ * @param[out] lost_records                  Number of records lost on the buffer's device
+ *
+ * @return pti_result
+ */
+pti_result ptiMetricsScopeCalculateMetrics2(pti_scope_collection_handle_t scope_collection_handle,
+                                            void* collection_buffer, void* metrics_buffer,
+                                            size_t metrics_buffer_size, size_t* records_count,
+                                            size_t* lost_records) {
+  if (!lost_records) {
+    return PTI_ERROR_BAD_ARGUMENT;
+  }
+  return CalculateMetricsImpl(scope_collection_handle, collection_buffer, metrics_buffer,
+                              metrics_buffer_size, records_count, lost_records);
 }
 
 /**

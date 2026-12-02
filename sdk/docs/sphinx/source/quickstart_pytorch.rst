@@ -309,5 +309,5 @@ Put these settings in a text file, one ``KEY=value`` per line, and set the ``KIN
      - GPUs to collect metrics on, as PTI device indices, for example ``0,1``. They must be the same model. Not in PyTorch 2.14. If all Intel GPUs in the system are discrete (or all integrated) and ``ONEAPI_DEVICE_SELECTOR`` is not set, index N is ``xpu:N``. With integrated and discrete GPUs, PyTorch uses only the discrete ones but PTI counts all of them, so the numbers can differ; check that the trace has ``metrics:`` events.
      - Every GPU the script uses
    * - ``XPUPTI_PROFILER_MAX_SCOPES``
-     - Number of kernels the first collection buffer is sized for; PTI adds buffers as needed. Maximum 10000; more raises ``RuntimeError``.
+     - Number of kernels each GPU's collection buffer is sized for. When more kernels run, the oldest are overwritten, so the trace has metrics for the most recent ones.
      - 1500

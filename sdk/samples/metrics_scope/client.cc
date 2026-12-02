@@ -82,13 +82,18 @@ void PrintRecord(size_t record_index, const pti_metrics_scope_record_t& record,
   if (record._kernel_name) {
     std::cout << "      Kernel Name: " << record._kernel_name << "\n";
   }
+  if (!record._metrics_values) {
+    std::cout << "      Metric values: not available\n";
+    return;
+  }
   for (uint32_t m = 0; m < metadata._metrics_count; ++m) {
     PrintMetricValue(record, m, metadata);
   }
 }
 
-void ProcessCollectionBuffer(size_t buffer_index,
-                             const pti_metrics_scope_record_metadata_t& metadata) {
+// Returns the number of records calculated from the buffer
+size_t ProcessCollectionBuffer(size_t buffer_index,
+                               const pti_metrics_scope_record_metadata_t& metadata) {
   std::cout << "\n" << std::string(80, '-') << "\n";
   std::cout << "                    Processing Collection Buffer " << buffer_index << "\n";
   std::cout << std::string(80, '-') << "\n";
@@ -105,7 +110,7 @@ void ProcessCollectionBuffer(size_t buffer_index,
   if (result != PTI_SUCCESS) {
     std::cerr << "Failed to get buffer properties for buffer " << buffer_index
               << ", error: " << result << "\n";
-    return;
+    return 0;
   }
 
   std::cout << "Collection Buffer " << buffer_index << " properties:\n";
@@ -122,37 +127,54 @@ void ProcessCollectionBuffer(size_t buffer_index,
   if (result != PTI_SUCCESS) {
     std::cerr << "Failed to query buffer size for buffer " << buffer_index << ", error: " << result
               << "\n";
-    return;
+    return 0;
   }
 
   std::cout << "Required metrics buffer size: " << required_metrics_buffer_size << " bytes\n";
   std::cout << "Records count: " << records_count << "\n";
 
-  if (records_count == 0) {
-    return;
-  }
-
+  // Calculate also an empty buffer (0 bytes required): its result tells whether the device
+  // collected no records or could not collect metrics
   std::vector<uint8_t> metrics_buffer;
   try {
     metrics_buffer.resize(required_metrics_buffer_size);
   } catch (const std::exception&) {
     std::cerr << "Failed to allocate metrics buffer\n";
-    return;
+    return 0;
   }
 
-  std::cout << "Successfully allocated metrics buffer size: " << required_metrics_buffer_size
-            << " bytes\n\n";
-
   size_t actual_records_count = 0;
-  result = ptiMetricsScopeCalculateMetrics(scope_handle, collection_buffer, metrics_buffer.data(),
-                                           required_metrics_buffer_size, &actual_records_count);
+  size_t lost_records = 0;
+  bool lost_known = true;
+  result =
+      ptiMetricsScopeCalculateMetrics2(scope_handle, collection_buffer, metrics_buffer.data(),
+                                       metrics_buffer.size(), &actual_records_count, &lost_records);
+  if (result == PTI_ERROR_NOT_IMPLEMENTED) {
+    // An older PTI runtime: calculate without the lost count
+    lost_known = false;
+    result = ptiMetricsScopeCalculateMetrics(scope_handle, collection_buffer, metrics_buffer.data(),
+                                             metrics_buffer.size(), &actual_records_count);
+  }
+  if (result == PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER) {
+    std::cout << "No records collected on this device\n";
+    return 0;
+  }
+  if (result == PTI_ERROR_METRICS_ENABLE_FAILED) {
+    std::cout << "No records: metrics collection could not start on this device\n";
+    return 0;
+  }
   if (result != PTI_SUCCESS) {
     std::cout << "\n  Failed to calculate metrics for buffer " << buffer_index
               << ", error: " << result << "\n";
-    return;
+    return 0;
   }
 
   std::cout << "Calculated records: " << actual_records_count << "\n";
+  if (lost_known) {
+    std::cout << "Lost Records/Scopes (overwritten): " << lost_records << "\n";
+  } else {
+    std::cout << "Lost Records/Scopes: not available in this PTI version\n";
+  }
   std::cout << "\n";
   std::cout << "       FORMATTED METRICS DISPLAY\n";
 
@@ -160,6 +182,7 @@ void ProcessCollectionBuffer(size_t buffer_index,
   for (size_t r = 0; r < actual_records_count; ++r) {
     PrintRecord(r, records[r], metadata);
   }
+  return actual_records_count;
 }
 
 void DisableViews() {
@@ -228,8 +251,8 @@ void StartProfiling(const std::vector<pti_device_handle_t>& device_handles) {
   }
 
   // Step 3: Query estimated raw collection buffer size for expected number of kernels per device.
-  // The capacity set in step 4 is the per-collection-buffer size; the library will rotate
-  // through additional buffers per (device, thread) as needed during collection.
+  // The capacity set in step 4 limits the collection buffer of each device; when a buffer is
+  // full, its oldest records are overwritten.
   size_t expected_kernels = 5;
   size_t estimated_collection_buffer_size = 0;
   PTI_CHECK_SUCCESS(ptiMetricsScopeQueryCollectionBufferSize(scope_handle, expected_kernels,
@@ -267,17 +290,19 @@ void StopProfiling() {
   size_t collection_buffer_count = 0;
   PTI_CHECK_SUCCESS(
       ptiMetricsScopeGetCollectionBuffersCount(scope_handle, &collection_buffer_count));
-  std::cout << "\nNumber of collection buffers used: " << collection_buffer_count << "\n";
+  // One buffer per profiled device, also for a device that collected nothing
+  std::cout << "\nNumber of collection buffers: " << collection_buffer_count << "\n";
 
-  if (collection_buffer_count == 0) {
+  size_t total_records = 0;
+  for (size_t i = 0; i < collection_buffer_count; ++i) {
+    // Calculate before any further ptiMetricsScopeStartCollection, which discards this data
+    total_records += ProcessCollectionBuffer(i, metadata);
+  }
+  if (total_records == 0) {
     std::cout << "No data collected - this might indicate:\n";
     std::cout << "  1. Callbacks were not triggered\n";
     std::cout << "  2. No GPU kernels were detected\n";
     std::cout << "  3. Query data collection failed\n";
-  } else {
-    for (size_t i = 0; i < collection_buffer_count; ++i) {
-      ProcessCollectionBuffer(i, metadata);
-    }
   }
 
   // Step 4: Disable scope collection and views

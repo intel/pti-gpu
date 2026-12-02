@@ -37,19 +37,41 @@ extern "C" {
  *   3. Call ptiMetricsScopeConfigure to pass the desired metrics and the devices to profile:
  *                 either an explicit list of devices, or none to profile every device the workload uses
  *   4. (optional) Call ptiMetricsScopeQueryCollectionBufferSize to query the estimated buffer size
- *   5. (optional) Call ptiMetricsScopeSetCollectionBufferSize to set the desired collection buffer size;
- *                 a default of 2048 bytes is used if this is skipped
+ *   5. (optional) Call ptiMetricsScopeSetCollectionBufferSize to set the desired collection buffer size
+ *                 per device; a default of about 1 MB is used if this is skipped
  *
  * Collection is initiated by calling ptiMetricsScopeStartCollection
  * and ended by calling ptiMetricsScopeStopCollection.
  *
  * For the Collection and Metrics evaluation phases, there are 2 types of buffers that MetricsScope deals with:
  *  Collection buffers - buffers that accumulate raw data during collection;
- *                       mostly black boxes for users;
- *                       one buffer contains data for one specific device;
+ *                       black boxes for users, identified by an opaque handle;
+ *                       one buffer per profiled device, holding data for that device only;
+ *                       PTI creates the buffer of each profiled device at ptiMetricsScopeStartCollection,
+ *                       so a device that collected nothing has a buffer with 0 records;
  *                       owned by PTI;
- *                       buffer size (same for all) is setup by the user during the configuration phase;
- *                       PTI allocates buffers on demand during collection
+ *                       buffer size (same for all) is setup by the user during the configuration phase
+ *                       and limits the memory each buffer uses: the raw data of each record plus
+ *                       PTI's per-record bookkeeping, not counting memory allocator overhead;
+ *                       a buffer always holds at least 1 record: a smaller size is raised to 1 record;
+ *                       when a buffer is full, the oldest stored records are overwritten, in the order
+ *                       in which PTI processes kernel completions; this is not always the order in which
+ *                       kernels finish, so the lost kernel ids are not necessarily the lowest ones;
+ *                       the number of records lost this way is reported by ptiMetricsScopeCalculateMetrics2;
+ *                       ptiMetricsScopeGetCollectionBuffersCount, ptiMetricsScopeGetCollectionBuffer,
+ *                       ptiMetricsScopeGetCollectionBufferProperties,
+ *                       ptiMetricsScopeQueryMetricsBufferSize and the Calculate functions return
+ *                       PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED while a collection is active;
+ *                       each ptiMetricsScopeStartCollection begins a new collection and clears the buffers
+ *                       of the previous one, full or not, and so does ptiMetricsScopeConfigure:
+ *                       call ptiMetricsScopeCalculateMetrics for each collection buffer after
+ *                       ptiMetricsScopeStopCollection and before either call, data not calculated by
+ *                       then is discarded;
+ *                       a collection buffer handle is valid until the next ptiMetricsScopeStartCollection,
+ *                       ptiMetricsScopeConfigure or ptiMetricsScopeDisable; a handle from an earlier
+ *                       collection is rejected with PTI_ERROR_BAD_ARGUMENT;
+ *                       kernel names are stored once per MetricsScope outside these buffers and are
+ *                       not counted in the buffer size
  *
  *  Metrics buffers    - buffers where PTI populates requested metrics after collection has stopped,
  *                       taking collection buffer(s) as input;
@@ -78,7 +100,7 @@ PTI_STATIC_ASSERT(sizeof(pti_metrics_scope_mode_t) == sizeof(uint32_t), "pti_met
 typedef struct _pti_metrics_scope_collection_buffer_properties_t {
     size_t              _struct_size;                   //!< To be set by the user prior to passing a pointer to this structure to the PTI API
     pti_device_handle_t _device_handle;                 //!< Device for which data is contained in the buffer
-    size_t              _num_scopes;                    //!< Number of scopes/records in the buffer
+    size_t              _num_scopes;                    //!< Number of scopes/records in the buffer; can be 0
     size_t              _buffer_size;                   //!< Size of the collection buffer used in bytes
     uint64_t            _host_time_first_scope_append;  //!< Currently not populated
     uint64_t            _host_time_last_scope_append;   //!< Currently not populated
@@ -159,6 +181,8 @@ ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collection_handle,
 
 /**
  * @brief Query the estimated collection buffer size required for collecting metrics for the specified scope count
+ * Passing the result to ptiMetricsScopeSetCollectionBufferSize keeps roughly the last scopes_number scopes
+ * per device. The estimate is capped at 1 GB, the maximum collection buffer size.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[in] scopes_number                  Number of scopes to estimate collection buffer size
@@ -173,12 +197,16 @@ ptiMetricsScopeQueryCollectionBufferSize(pti_scope_collection_handle_t scope_col
 
 /**
  * @brief Set the collection buffer size to be used during collection
- * Note: As soon as the first such buffer is full, PTI will allocate a second one and so on.
- * Calling this is optional; a default of 2048 bytes is used otherwise.
- * Values below 2048 bytes (including 0) are clamped up to 2048.
+ * The size limits the memory PTI uses for collected data per device. When a device's buffer is full,
+ * the oldest stored records are overwritten; see ptiMetricsScopeCalculateMetrics2.
+ * Calling this is optional; a default of about 1 MB, enough for about 1000 kernels, is used otherwise.
+ * Values below 2048 bytes (including 0) are clamped up to 2048; values above 1 GB are clamped down to 1 GB.
+ * If one record does not fit the size, PTI raises the buffer to 1 record.
+ * Calling it between collections does not change the data of the previous collection;
+ * the new size takes effect at the next ptiMetricsScopeStartCollection.
  *
  * @param[in] scope_collection_handle        Scope collection handle
- * @param[in] buffer_size                    Size of the collection buffer in bytes for later allocation
+ * @param[in] buffer_size                    Size of each device's collection buffer in bytes
  *
  * @return pti_result
  */
@@ -189,6 +217,8 @@ ptiMetricsScopeSetCollectionBufferSize(pti_scope_collection_handle_t scope_colle
 
 /**
  * @brief Start metrics scope collection
+ * Note: This begins a new collection. Data of the previous collection that was not yet passed to
+ * ptiMetricsScopeCalculateMetrics is discarded, and the lost scopes counts start from 0.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  *
@@ -221,6 +251,9 @@ ptiMetricsScopeDisable(pti_scope_collection_handle_t scope_collection_handle);
 
 /**
  * @brief Get the number of collection buffers available
+ * There is one buffer per profiled device, including devices that collected no records.
+ * Valid only after ptiMetricsScopeStopCollection; returns PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED
+ * while a collection is active.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[out] buffer_count                  Pointer to store the number of available collection buffers
@@ -233,13 +266,16 @@ ptiMetricsScopeGetCollectionBuffersCount(pti_scope_collection_handle_t scope_col
 
 /**
  * @brief Get the collection buffer of the specified index and its size
- * Note: The size might be handy for future usage when such buffers might be stored by the user
- * for fully offline processing.
+ * Note: The returned buffer is an opaque handle to be passed to other MetricsScope functions;
+ * it must not be dereferenced. It is valid until the next ptiMetricsScopeStartCollection,
+ * ptiMetricsScopeConfigure or ptiMetricsScopeDisable.
+ * Valid only after ptiMetricsScopeStopCollection; returns PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED
+ * while a collection is active.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[in] buffer_index                   Index of the collection buffer to retrieve
- * @param[out] buffer                        Pointer to store the collection buffer address
- * @param[out] buffer_size                   Pointer to store the collection buffer size in bytes
+ * @param[out] buffer                        Pointer to store the collection buffer handle
+ * @param[out] buffer_size                   Pointer to store the number of bytes the buffer uses
  *
  * @return pti_result
  */
@@ -251,6 +287,8 @@ ptiMetricsScopeGetCollectionBuffer(pti_scope_collection_handle_t scope_collectio
 
 /**
  * @brief Get information about the collection buffer
+ * Valid only after ptiMetricsScopeStopCollection; returns PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED
+ * while a collection is active.
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[in] collection_buffer              Collection buffer to query properties for
@@ -270,6 +308,8 @@ ptiMetricsScopeGetCollectionBufferProperties(
  *
  * This function calculates the exact metrics buffer size needed to store all records
  * from a collection buffer, including space for strings and metric values.
+ * Valid only after ptiMetricsScopeStopCollection; returns PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED
+ * while a collection is active.
  *
  * @param[in] scope_collection_handle           Scope collection handle
  * @param[in] collection_buffer                 Collection buffer to query
@@ -291,11 +331,16 @@ ptiMetricsScopeQueryMetricsBufferSize(pti_scope_collection_handle_t scope_collec
  *
  * @param[in] scope_collection_handle        Scope collection handle
  * @param[in] collection_buffer              Collection buffer containing raw metrics data
- * @param[in] metrics_buffer                 User metrics buffer for storing records
+ * @param[in] metrics_buffer                 User metrics buffer for storing records;
+ *                                           may be NULL with size 0 for a buffer that holds no records
  * @param[in] metrics_buffer_size            Size of metrics_buffer in bytes
  * @param[out] records_count                 Number of records that will be/were written to the metrics buffer
  *
  * @return pti_result
+ *         - PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER if the buffer holds no records; 0 records are written
+ *         - PTI_ERROR_METRICS_ENABLE_FAILED if metrics collection could not be started on the buffer's
+ *           device, so no records were collected for it
+ *         - PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED if a collection is active
  */
 pti_result PTI_EXPORT
 ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_collection_handle,
@@ -303,6 +348,30 @@ ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_collection_h
                                 void* metrics_buffer,
                                 size_t metrics_buffer_size,
                                 size_t* records_count);
+
+/**
+ * @brief Calculate metrics like ptiMetricsScopeCalculateMetrics and report how complete they are
+ * Writes the number of records lost on the buffer's device in the last collection: records
+ * overwritten because the buffer was full. The count covers the collection since the last
+ * ptiMetricsScopeStartCollection; data discarded by a later start is not counted.
+ *
+ * @param[in] scope_collection_handle        Scope collection handle
+ * @param[in] collection_buffer              Collection buffer containing raw metrics data
+ * @param[in] metrics_buffer                 User metrics buffer for storing records
+ * @param[in] metrics_buffer_size            Size of metrics_buffer in bytes
+ * @param[out] records_count                 Number of records that will be/were written to the metrics buffer
+ * @param[out] lost_records                  Number of records lost on the buffer's device; must not be NULL
+ *
+ * @return pti_result
+ *         Same as ptiMetricsScopeCalculateMetrics, and PTI_ERROR_BAD_ARGUMENT if lost_records is NULL
+ */
+pti_result PTI_EXPORT
+ptiMetricsScopeCalculateMetrics2(pti_scope_collection_handle_t scope_collection_handle,
+                                 void* collection_buffer,
+                                 void* metrics_buffer,
+                                 size_t metrics_buffer_size,
+                                 size_t* records_count,
+                                 size_t* lost_records);
 
 
 /**

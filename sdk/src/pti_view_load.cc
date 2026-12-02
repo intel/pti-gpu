@@ -696,6 +696,27 @@ pti_result ptiMetricsScopeGetCollectionBufferProperties(
   }
 }
 
+pti_result ptiMetricsScopeCalculateMetrics2(pti_scope_collection_handle_t scope_collection_handle,
+                                            void* collection_buffer, void* metrics_buffer,
+                                            size_t metrics_buffer_size, size_t* records_count,
+                                            size_t* lost_records) {
+  try {
+    if (!pti::PtiLibHandler::Instance().ViewAvailable()) {
+      return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+    }
+
+    if (!pti::PtiLibHandler::Instance().ptiMetricsScopeCalculateMetrics2_) {
+      return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+    }
+
+    return pti::PtiLibHandler::Instance().ptiMetricsScopeCalculateMetrics2_(
+        scope_collection_handle, collection_buffer, metrics_buffer, metrics_buffer_size,
+        records_count, lost_records);
+  } catch (...) {
+    return pti_result::PTI_ERROR_INTERNAL;
+  }
+}
+
 pti_result ptiMetricsScopeCalculateMetrics(pti_scope_collection_handle_t scope_collection_handle,
                                            void* collection_buffer, void* metrics_buffer,
                                            size_t metrics_buffer_size, size_t* records_count) {

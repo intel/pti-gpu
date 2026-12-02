@@ -378,7 +378,9 @@ class PtiLibHandler {
   decltype(&ptiMetricsScopeGetCollectionBuffer) ptiMetricsScopeGetCollectionBuffer_ =
       nullptr;  // NOLINT
   decltype(&ptiMetricsScopeGetCollectionBufferProperties)
-      ptiMetricsScopeGetCollectionBufferProperties_ = nullptr;                            // NOLINT
+      ptiMetricsScopeGetCollectionBufferProperties_ = nullptr;  // NOLINT
+  decltype(&ptiMetricsScopeCalculateMetrics2) ptiMetricsScopeCalculateMetrics2_ =
+      nullptr;                                                                            // NOLINT
   decltype(&ptiMetricsScopeCalculateMetrics) ptiMetricsScopeCalculateMetrics_ = nullptr;  // NOLINT
   decltype(&ptiMetricsScopeQueryMetricsBufferSize) ptiMetricsScopeQueryMetricsBufferSize_ =
       nullptr;  // NOLINT
@@ -505,6 +507,7 @@ class PtiLibHandler {
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeGetCollectionBuffersCount);
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeGetCollectionBuffer);
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeGetCollectionBufferProperties);
+    PTI_VIEW_GET_SYMBOL(ptiMetricsScopeCalculateMetrics2);
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeCalculateMetrics);
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeQueryMetricsBufferSize);
     PTI_VIEW_GET_SYMBOL(ptiMetricsScopeGetMetricsMetadata);

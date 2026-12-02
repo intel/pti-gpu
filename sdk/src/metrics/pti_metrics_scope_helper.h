@@ -25,6 +25,7 @@
 #include "pti_assert.h"
 #include "pti_metrics_scope_buffer.h"
 #include "pti_metrics_scope_buffer_handler.h"
+#include "utils/pti_string_pool.h"
 
 // Forward declarations
 struct _pti_scope_collection_handle_t;
@@ -48,6 +49,8 @@ struct _pti_scope_collection_handle_t {
       requested_devices_;  // Devices user requested to profile, empty in auto-detect mode
   std::unordered_set<pti_device_handle_t>
       failed_devices_;  // Devices that failed configuration or activation
+  std::unordered_set<pti_device_handle_t>
+      available_devices_;  // Devices enumerated by the last Configure
   bool auto_detect_mode_ =
       false;  // True when using auto-detect mode (devices=nullptr, device_count=0)
 
@@ -55,7 +58,6 @@ struct _pti_scope_collection_handle_t {
   std::unordered_map<pti_device_handle_t, pti_metrics_group_handle_t> metrics_group_handles_;
   std::unordered_map<pti_device_handle_t, std::unique_ptr<PtiQueryMetricsProfiler>>
       query_profilers_;
-  std::unordered_map<pti_device_handle_t, uint64_t> next_buffer_ids_;
 
   // Shared across all devices
   const char* collected_metrics_group_name_ = nullptr;  // Single group name for all devices
@@ -69,8 +71,11 @@ struct _pti_scope_collection_handle_t {
   std::atomic<bool> is_collection_active_ = false;
 
   pti_callback_subscriber_handle callback_subscriber_ = 0;
-  std::mutex data_mutex_;       // Thread safety for callback access
-  std::mutex buffer_id_mutex_;  // Guards next_buffer_ids_ only
+  std::mutex data_mutex_;  // Thread safety for callback access
+
+  // Declared before buffer_manager_ so it is destroyed after the records that point into it;
+  // returned _kernel_name stays valid until Disable
+  StringPool kernel_names_;
 
   std::unique_ptr<PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer>> buffer_manager_;
   size_t configured_buffer_size_ = 0;
@@ -78,11 +83,6 @@ struct _pti_scope_collection_handle_t {
   // Destructor to handle cleanup
   ~_pti_scope_collection_handle_t() {
     try {
-      // Finalize all device buffers
-      if (buffer_manager_) {
-        buffer_manager_->FinalizeAllCurrentBuffers();
-      }
-
       // Stop all device profilers
       if (is_configured_) {
         for (auto& [device, profiler] : query_profilers_) {
@@ -609,9 +609,7 @@ inline uint8_t* ProcessSingleRecord(pti_scope_collection_handle_t scope_collecti
   record->_kernel_id = kernel_data->kernel_id;
   record->_queue = kernel_data->queue;
 
-  // Point directly to kernel_data's kernel_name
-  record->_kernel_name =
-      kernel_data->kernel_name.empty() ? nullptr : kernel_data->kernel_name.c_str();
+  record->_kernel_name = kernel_data->kernel_name;
 
   // Process metric values
   current_pos =
@@ -621,11 +619,9 @@ inline uint8_t* ProcessSingleRecord(pti_scope_collection_handle_t scope_collecti
 }
 
 // Helper to create KernelMetricData
-inline std::unique_ptr<KernelMetricData> CreateKernelMetricData(uint64_t kernel_id,
-                                                                const char* kernel_name,
-                                                                const uint8_t* raw_data,
-                                                                size_t data_size,
-                                                                ze_command_queue_handle_t queue) {
+inline std::unique_ptr<KernelMetricData> CreateKernelMetricData(
+    StringPool& kernel_names, uint64_t kernel_id, const char* kernel_name, const uint8_t* raw_data,
+    size_t data_size, ze_command_queue_handle_t queue) {
   auto data = std::make_unique<KernelMetricData>();
   if (!data) {
     SPDLOG_DEBUG("CreateKernelMetricData: Failed to allocate KernelMetricData structure");
@@ -635,8 +631,8 @@ inline std::unique_ptr<KernelMetricData> CreateKernelMetricData(uint64_t kernel_
   data->kernel_id = kernel_id;
   data->data_size = data_size;
   data->queue = queue;
-  if (kernel_name) {
-    data->kernel_name = kernel_name;
+  if (kernel_name && *kernel_name) {
+    data->kernel_name = kernel_names.Get(kernel_name);
   }
 
   // Handle raw data
@@ -651,23 +647,6 @@ inline std::unique_ptr<KernelMetricData> CreateKernelMetricData(uint64_t kernel_
   }
 
   return data;
-}
-
-/**
- * @brief Create a new metrics collection buffer
- */
-inline pti_result CreateNewBuffer(pti_scope_collection_handle_t scope_collection_handle,
-                                  pti_device_handle_t device) {
-  SPDLOG_TRACE(
-      "CreateNewBuffer: Creating new buffer for device {} About to acquire buffer_id_mutex_",
-      static_cast<void*>(device));
-  uint64_t buffer_id;
-  {
-    std::lock_guard<std::mutex> lock(scope_collection_handle->buffer_id_mutex_);
-    buffer_id = scope_collection_handle->next_buffer_ids_[device]++;
-  }
-  return scope_collection_handle->buffer_manager_->CreateBuffer(
-      scope_collection_handle->configured_buffer_size_, device, buffer_id);
 }
 
 // Helper function to extract GPU operation context data
@@ -789,48 +768,22 @@ inline bool GetRawMetricData(zet_metric_query_handle_t query, std::vector<uint8_
 }
 
 /**
- * @brief Store kernel metric data in the collection buffer
- * This function manages buffer allocation and stores the kernel metric data.
- * If the current buffer is full, it creates a new buffer automatically.
+ * @brief Store kernel metric data in the device's collection buffer
+ * When the buffer is full, its oldest records are overwritten.
  *
  * @param[in] scope_collection_handle    Scope collection handle containing buffer manager
+ * @param[in] device                    Device the kernel ran on
  * @param[in] kernel_data               Kernel metric data to store
- * @param[in] raw_data_size             Size of the raw metric data
  *
  * @return true if data was successfully stored, false otherwise
  */
 inline bool StoreKernelData(pti_scope_collection_handle_t scope_collection_handle,
                             pti_device_handle_t device,
-                            std::unique_ptr<KernelMetricData> kernel_data, size_t raw_data_size) {
+                            std::unique_ptr<KernelMetricData> kernel_data) {
   SPDLOG_DEBUG("StoreKernelData: Storing data for kernel ID: {}, raw data size: {} bytes",
-               kernel_data->kernel_id, raw_data_size);
-  PtiMetricsScopeBuffer* current_buffer =
-      scope_collection_handle->buffer_manager_->GetCurrentBuffer(device);
-
-  // Check if current buffer has space
-  size_t required_space = raw_data_size + sizeof(struct KernelMetricData);
-  if (!current_buffer || !current_buffer->HasSpace(required_space)) {
-    // Current buffer is full, finalize it and create new one
-    if (current_buffer) {
-      scope_collection_handle->buffer_manager_->FinalizeCurrentBuffer(device);
-    }
-
-    // Create new buffer
-    SPDLOG_DEBUG(
-        "StoreKernelData: Current buffer full or not found for device {}, creating new buffer",
-        static_cast<void*>(device));
-    pti_result result = CreateNewBuffer(scope_collection_handle, device);
-    if (result != PTI_SUCCESS) {
-      return false;
-    }
-
-    current_buffer = scope_collection_handle->buffer_manager_->GetCurrentBuffer(device);
-    SPDLOG_DEBUG("StoreKernelData: After CreateNewBuffer, GetCurrentBuffer -> {}",
-                 static_cast<void*>(current_buffer));
-  }
-
-  // Add data to current buffer
-  return current_buffer && current_buffer->AddKernelRecord(std::move(kernel_data));
+               kernel_data->kernel_id, kernel_data->data_size);
+  PtiMetricsScopeBuffer* buffer = scope_collection_handle->buffer_manager_->GetDeviceBuffer(device);
+  return buffer && buffer->AddKernelRecord(std::move(kernel_data));
 }
 
 inline bool ValidateAppendedOperation(pti_callback_gpu_op_data* callback_data,
@@ -941,17 +894,11 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
 
   scope->buffer_manager_->RegisterDevice(device);
 
-  uint64_t buffer_id = 0;
-  {
-    std::lock_guard<std::mutex> id_lock(scope->buffer_id_mutex_);
-    scope->next_buffer_ids_[device] = 0;
-    buffer_id = scope->next_buffer_ids_[device]++;
-  }
-  pti_result buf_res =
-      scope->buffer_manager_->CreateBuffer(scope->configured_buffer_size_, device, buffer_id);
-  if (buf_res != PTI_SUCCESS && buf_res != PTI_WARN_BUFFER_NOT_FINALIZED) {
+  pti_result buf_res = scope->buffer_manager_->CreateBuffer(scope->configured_buffer_size_, device);
+  if (buf_res != PTI_SUCCESS) {
     SPDLOG_WARN("CreateProfilerForDevice: failed to pre-allocate buffer for device {}: {}",
                 static_cast<void*>(device), static_cast<int>(buf_res));
+    new_profiler->StopProfiling();
     scope->failed_devices_.insert(device);
     return nullptr;
   }

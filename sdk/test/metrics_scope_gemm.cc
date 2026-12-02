@@ -14,6 +14,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -384,6 +385,10 @@ class GemmMetricsScopeFixtureTest : public ::testing::Test {
       bprops._struct_size = sizeof(bprops);
       EXPECT_EQ(PTI_SUCCESS,
                 ptiMetricsScopeGetCollectionBufferProperties(scope_handle, buffer, &bprops));
+      // Every profiled device has a buffer; the workload may not have used all of them
+      if (bprops._num_scopes == 0) {
+        continue;
+      }
       EXPECT_EQ(expected_devices.count(bprops._device_handle), 1u)
           << "Buffer " << i << " has unexpected device handle " << bprops._device_handle;
       seen_devices.insert(bprops._device_handle);
@@ -873,7 +878,7 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeGetBuffersCountWhileActive) {
 
     size_t buffer_count = 0;
     EXPECT_EQ(ptiMetricsScopeGetCollectionBuffersCount(scope_handle, &buffer_count),
-              PTI_ERROR_METRICS_COLLECTION_NOT_DISABLED);
+              PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED);
 
     EXPECT_EQ(ptiMetricsScopeStopCollection(scope_handle), PTI_SUCCESS);
   }
@@ -903,8 +908,9 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeGetBufferPropertiesNullParams) {
 
   void* buffer = reinterpret_cast<void*>(0x1000);
   pti_metrics_scope_collection_buffer_properties_t props;
-  // indeed wrong value of _struct_size in purpose
-  props._struct_size = sizeof(pti_metrics_scope_collection_buffer_properties_t) - 2;
+  // indeed wrong value of _struct_size in purpose: smaller than any released version
+  props._struct_size =
+      offsetof(pti_metrics_scope_collection_buffer_properties_t, _metric_group_name);
   EXPECT_EQ(ptiMetricsScopeGetCollectionBufferProperties(nullptr, buffer, &props),
             PTI_ERROR_BAD_ARGUMENT);
   EXPECT_EQ(ptiMetricsScopeGetCollectionBufferProperties(scope_handle, nullptr, &props),
@@ -1102,9 +1108,10 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCalculateMetricsInsufficientBuffer) {
     EXPECT_EQ(ptiMetricsScopeSetCollectionBufferSize(scope_handle, 1024), PTI_SUCCESS);
     EXPECT_EQ(ptiMetricsScopeStartCollection(scope_handle), PTI_SUCCESS);
 
-    // Run a small workload
+    // Run a small workload on the profiled device
     try {
-      RunGemm(64, 1);
+      auto match = FindSyclDeviceForPtiHandle(device);
+      RunGemm(64, 1, match ? &(*match) : nullptr);
     } catch (...) {
       // Continue even if GEMM fails
     }
@@ -1171,62 +1178,6 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeHandleDestructorWithActiveCollection) {
   EXPECT_EQ(ptiMetricsScopeDisable(scope_handle), PTI_SUCCESS);
 }
 
-// Stress buffer rotation by running two collection phases on the same handle:
-// phase 1 uses a tiny buffer + many small kernels, phase 2 uses a larger buffer
-// + a large kernel. Then iterate every accumulated buffer.
-TEST_F(GemmMetricsScopeFixtureTest, ScopeBufferRotationStress) {
-  pti_scope_collection_handle_t scope_handle = nullptr;
-  EXPECT_EQ(ptiMetricsScopeEnable(&scope_handle), PTI_SUCCESS);
-
-  pti_device_handle_t device = devices.size() > 0 ? devices.at(0)._handle : nullptr;
-  auto kMetricNames = std::array{"GpuTime", "GpuCoreClocks"};
-  const auto metric_count = static_cast<uint32_t>(kMetricNames.size());
-
-  if (ptiMetricsScopeConfigure(scope_handle, PTI_METRICS_SCOPE_AUTO_KERNEL, &device, 1,
-                               kMetricNames.data(), metric_count) == PTI_SUCCESS) {
-    // Phase 1: 64-byte buffer + 10 small kernels.
-    EXPECT_EQ(ptiMetricsScopeSetCollectionBufferSize(scope_handle, 64), PTI_SUCCESS);
-    EXPECT_EQ(ptiMetricsScopeStartCollection(scope_handle), PTI_SUCCESS);
-    try {
-      for (int i = 0; i < 10; ++i) {
-        RunGemm(32, 1);
-      }
-    } catch (...) {
-      // Continue even if kernels fail
-    }
-    EXPECT_EQ(ptiMetricsScopeStopCollection(scope_handle), PTI_SUCCESS);
-
-    // Phase 2: 1024-byte buffer + 1 large kernel.
-    EXPECT_EQ(ptiMetricsScopeSetCollectionBufferSize(scope_handle, 1024), PTI_SUCCESS);
-    EXPECT_EQ(ptiMetricsScopeStartCollection(scope_handle), PTI_SUCCESS);
-    try {
-      RunGemm(1024, 10);
-    } catch (...) {
-      // Continue
-    }
-    EXPECT_EQ(ptiMetricsScopeStopCollection(scope_handle), PTI_SUCCESS);
-
-    size_t buffer_count = 0;
-    EXPECT_EQ(ptiMetricsScopeGetCollectionBuffersCount(scope_handle, &buffer_count), PTI_SUCCESS);
-    std::cout << "Buffer Count: " << buffer_count << std::endl;
-
-    for (size_t i = 0; i < buffer_count; ++i) {
-      void* buffer = nullptr;
-      size_t buffer_size = 0;
-      EXPECT_EQ(ptiMetricsScopeGetCollectionBuffer(scope_handle, i, &buffer, &buffer_size),
-                PTI_SUCCESS);
-      if (buffer != nullptr) {
-        pti_metrics_scope_collection_buffer_properties_t props;
-        props._struct_size = sizeof(props);
-        EXPECT_EQ(ptiMetricsScopeGetCollectionBufferProperties(scope_handle, buffer, &props),
-                  PTI_SUCCESS);
-      }
-    }
-  }
-
-  EXPECT_EQ(ptiMetricsScopeDisable(scope_handle), PTI_SUCCESS);
-}
-
 // Collection must survive more kernels than the query slot pool holds.
 TEST_F(GemmMetricsScopeFixtureTest, ScopeCollectsBeyondQueryPoolCapacity) {
   if (devices.empty()) {
@@ -1246,7 +1197,7 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCollectsBeyondQueryPoolCapacity) {
   CONFIGURE_OR_SKIP_IF_NON_UNIFORM(scope_handle, &device, 1, kMetricNames.data(),
                                    static_cast<uint32_t>(kMetricNames.size()));
 
-  // Size one buffer to hold every record, so buffer rotation is not a variable here.
+  // Size the buffer to hold every record, so ring eviction is not a variable here.
   ASSERT_EQ(ptiMetricsScopeSetCollectionBufferSize(scope_handle, 8 * 1024 * 1024), PTI_SUCCESS);
   ASSERT_EQ(ptiMetricsScopeStartCollection(scope_handle), PTI_SUCCESS);
 
@@ -1267,6 +1218,30 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCollectsBeyondQueryPoolCapacity) {
       << "collection stopped at the query pool capacity (" << kQueryPoolCapacity << ")";
 
   EXPECT_EQ(ptiMetricsScopeDisable(scope_handle), PTI_SUCCESS);
+}
+
+// The scope destroys a profiler without stopping it when a later setup step fails
+TEST(MetricsSlotPool, QueryProfilerDestroyedWhileEnabled) {
+  if (utils::GetEnv("ZET_ENABLE_METRICS") != "1") {
+    GTEST_SKIP() << "ZET_ENABLE_METRICS=1 is required to enumerate metric groups";
+  }
+  ASSERT_EQ(zeInit(ZE_INIT_FLAG_GPU_ONLY), ZE_RESULT_SUCCESS);
+
+  ze_device_handle_t device = utils::ze::GetGpuDevice(0);
+  if (device == nullptr) {
+    GTEST_SKIP() << "No GPU device available";
+  }
+  zet_metric_group_handle_t metric_group = FindEventBasedMetricGroup(device);
+  if (metric_group == nullptr) {
+    GTEST_SKIP() << "No event-based metric group on this device";
+  }
+
+  auto profiler = std::make_unique<PtiQueryMetricsProfiler>(
+      static_cast<pti_device_handle_t>(device),
+      static_cast<pti_metrics_group_handle_t>(metric_group));
+  ASSERT_EQ(profiler->StartProfiling(false), PTI_SUCCESS);
+
+  profiler.reset();
 }
 
 // A slot is released only once its kernel's data is collected, and nothing
@@ -1506,7 +1481,8 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCalculateMetricsZeroBuffer) {
     EXPECT_EQ(ptiMetricsScopeStartCollection(scope_handle), PTI_SUCCESS);
 
     try {
-      RunGemm(64, 1);
+      auto match = FindSyclDeviceForPtiHandle(device);
+      RunGemm(64, 1, match ? &(*match) : nullptr);
     } catch (...) {
       // Continue
     }
@@ -1527,10 +1503,19 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCalculateMetricsZeroBuffer) {
         // Test with zero-sized metrics buffer
         uint8_t dummy_buffer[1];
         size_t records_count = 0;
+        pti_metrics_scope_collection_buffer_properties_t props;
+        props._struct_size = sizeof(props);
+        ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBufferProperties(
+                                   scope_handle, collection_buffer, &props));
+        // The buffer is empty if the kernel ran on another device or its record was not stored
+        const pti_result expected = (props._num_scopes > 0)
+                                        ? PTI_ERROR_METRICS_SCOPE_COLLECTION_BUFFER_TOO_SMALL
+                                        : PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER;
 
         EXPECT_EQ(ptiMetricsScopeCalculateMetrics(scope_handle, collection_buffer, dummy_buffer, 0,
                                                   &records_count),
-                  PTI_ERROR_METRICS_SCOPE_COLLECTION_BUFFER_TOO_SMALL);
+                  expected)
+            << props._num_scopes << " records in the buffer";
       }
     }
   }
@@ -2608,9 +2593,9 @@ TEST_F(GemmMetricsScopeFixtureTest, AutoDetectStartStop) {
 
 // Test 4: Multi-threaded multi-device. 4 threads per device (8 total) each
 // submit 20 GEMM kernels concurrently during an active collection. Exercises
-// the per-(device, thread) buffer map and data_mutex_/buffer_id_mutex_
-// interaction under cross-device concurrency. ScopeMultiThreadedDifferentKernels
-// covers the single-device case; this is the orthogonal multi-device case.
+// the per-device buffers shared by several threads under cross-device concurrency.
+// ScopeMultiThreadedDifferentKernels covers the single-device case; this is the orthogonal
+// multi-device case.
 TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceMultiThreadedConcurrentSubmission) {
   pti_scope_collection_handle_t handle = nullptr;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
@@ -2686,10 +2671,9 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceKernelOnlyOnOneDevice)
   EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeDisable(handle));
 }
 
-// Test 6: Buffer rotation under pressure on both devices. Tiny buffer (~5
-// records) plus 20 kernels per device forces per-device buffer rotation.
-// Stresses next_buffer_ids_ map and rotation logic in PtiMetricsScopeBufferHandler.
-TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceBufferRotationBothDevices) {
+// Test 6: Ring under pressure on both devices. Tiny buffer (~5 records) plus
+// 20 kernels per device wraps each device's ring independently.
+TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceRingWrapsBothDevices) {
   pti_scope_collection_handle_t handle = nullptr;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
@@ -2699,7 +2683,7 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceBufferRotationBothDevi
   CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
                                    static_cast<uint32_t>(kMetricNames.size()));
 
-  // Small buffer (~5 records) to force rotation across 20 kernels per device.
+  // Small buffer (~5 records) so 20 kernels per device wrap the ring.
   size_t small_buffer_size = 0;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle, 5, &small_buffer_size));
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle, small_buffer_size));
@@ -2723,7 +2707,7 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceBufferRotationBothDevi
 
   size_t buffer_count = 0;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBuffersCount(handle, &buffer_count));
-  EXPECT_GT(buffer_count, 2u) << "Tiny buffer + 40 kernels should force rotation";
+  EXPECT_EQ(buffer_count, 2u) << "Expected exactly one buffer per device";
 
   std::set<pti_device_handle_t> seen_devices;
   for (size_t i = 0; i < buffer_count; ++i) {
@@ -2736,6 +2720,23 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceBufferRotationBothDevi
     EXPECT_TRUE(bprops._device_handle == device_handles.at(0) ||
                 bprops._device_handle == device_handles.at(1))
         << "Buffer " << i << " has unexpected device handle " << bprops._device_handle;
+    size_t metrics_buffer_size = 0;
+    size_t records_count = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryMetricsBufferSize(
+                               handle, buffer, &metrics_buffer_size, &records_count));
+    std::vector<uint8_t> metrics_buffer(metrics_buffer_size);
+    size_t lost_scopes = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeCalculateMetrics2(handle, buffer, metrics_buffer.data(),
+                                                            metrics_buffer.size(), &records_count,
+                                                            &lost_scopes));
+    const size_t record_size = (records_count > 0) ? bprops._buffer_size / records_count : 0;
+    EXPECT_GT(lost_scopes, 0u) << "20 kernels should wrap a ~5-record ring; record size "
+                               << record_size << " B, buffer " << small_buffer_size << " B, kept "
+                               << records_count;
+    EXPECT_EQ(records_count + lost_scopes, 20u)
+        << "device " << bprops._device_handle << ": record size " << record_size << " B, buffer "
+        << small_buffer_size << " B, 20 kernels, kept " << records_count << ", lost "
+        << lost_scopes;
     seen_devices.insert(bprops._device_handle);
   }
   EXPECT_EQ(seen_devices.size(), 2u);
@@ -2829,4 +2830,554 @@ TEST_F(GemmMetricsScopeFixtureTest, AutoDetectMultiThreadedAllDevices) {
       << "Total records should reflect roughly all submitted kernels";
 
   EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeDisable(handle));
+}
+
+// ============================================================================
+// PTI-397: per-device ring buffer
+// ============================================================================
+
+// Distinct kernel names, so a test can tell which records a full buffer kept
+class RingOldKernel;
+class RingNewKernel;
+
+template <typename KernelName>
+void RunNamedKernels(sycl::queue& queue, unsigned count) {
+  for (unsigned i = 0; i < count; ++i) {
+    queue.single_task<KernelName>([]() {});
+  }
+  queue.wait();
+}
+
+class GemmMetricsScopeRingTest : public GemmMetricsScopeFixtureTest {
+ protected:
+  void SetUp() override {
+    GemmMetricsScopeFixtureTest::SetUp();
+    if (devices.empty()) {
+      GTEST_SKIP() << "No devices available";
+    }
+    device_ = devices.at(0)._handle;
+    sycl_device_ = FindSyclDeviceForPtiHandle(device_);
+    if (!sycl_device_.has_value()) {
+      GTEST_SKIP() << "PTI device " << device_ << " is not visible to SYCL";
+    }
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle_));
+  }
+
+  void TearDown() override {
+    if (handle_ != nullptr) {
+      EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeDisable(handle_));
+    }
+    GemmMetricsScopeFixtureTest::TearDown();
+  }
+
+  void Configure(size_t buffer_size) {
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeConfigure(handle_, PTI_METRICS_SCOPE_AUTO_KERNEL,
+                                                    &device_, 1, metric_names_.data(),
+                                                    static_cast<uint32_t>(metric_names_.size())));
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle_, buffer_size));
+  }
+
+  void Collect(unsigned kernels) {
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle_));
+    RunGemm(32, kernels, &(*sycl_device_));
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle_));
+  }
+
+  void GetOnlyBuffer(void** buffer, pti_metrics_scope_collection_buffer_properties_t* props) {
+    size_t buffer_count = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBuffersCount(handle_, &buffer_count));
+    ASSERT_EQ(buffer_count, 1u);
+    size_t buffer_size = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBuffer(handle_, 0, buffer, &buffer_size));
+    props->_struct_size = sizeof(*props);
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBufferProperties(handle_, *buffer, props));
+  }
+
+  // Calculates the only buffer with ptiMetricsScopeCalculateMetrics2
+  void CalculateOnlyBuffer(size_t* records_count, size_t* lost_scopes,
+                           std::vector<uint8_t>* metrics_buffer) {
+    void* buffer = nullptr;
+    pti_metrics_scope_collection_buffer_properties_t props;
+    ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+    size_t metrics_buffer_size = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryMetricsBufferSize(
+                               handle_, buffer, &metrics_buffer_size, records_count));
+    metrics_buffer->resize(std::max<size_t>(metrics_buffer_size, 1));
+    pti_result result =
+        ptiMetricsScopeCalculateMetrics2(handle_, buffer, metrics_buffer->data(),
+                                         metrics_buffer->size(), records_count, lost_scopes);
+    ASSERT_TRUE(result == PTI_SUCCESS || result == PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER)
+        << ptiResultTypeToString(result);
+  }
+
+  void GetLostScopes(size_t* lost_scopes) {
+    size_t records_count = 0;
+    std::vector<uint8_t> metrics_buffer;
+    ASSERT_NO_FATAL_FAILURE(CalculateOnlyBuffer(&records_count, lost_scopes, &metrics_buffer));
+  }
+
+  // Configures a large buffer and returns the size one record takes on this GPU
+  void MeasureRecordSize(size_t* record_size) {
+    ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+    ASSERT_NO_FATAL_FAILURE(Collect(1));
+    void* buffer = nullptr;
+    pti_metrics_scope_collection_buffer_properties_t props;
+    ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+    ASSERT_EQ(props._num_scopes, 1u);
+    ASSERT_GT(props._buffer_size, 0u);
+    *record_size = props._buffer_size;
+  }
+
+  // Configures a large buffer and returns a kernel count that overflows the 2048-byte minimum,
+  // derived from the record size this GPU reports
+  void KernelsOverflowingMinimumBuffer(unsigned* kernels, size_t* record_size) {
+    ASSERT_NO_FATAL_FAILURE(MeasureRecordSize(record_size));
+    *kernels = static_cast<unsigned>(kMinBufferSize / *record_size) + 2;
+  }
+
+  // Calculates the only buffer into metrics_buffer and returns its first record's kernel name
+  void CalculateFirstKernelName(std::vector<uint8_t>* metrics_buffer, const char** kernel_name) {
+    void* buffer = nullptr;
+    pti_metrics_scope_collection_buffer_properties_t props;
+    ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+    size_t metrics_buffer_size = 0;
+    size_t records_count = 0;
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryMetricsBufferSize(
+                               handle_, buffer, &metrics_buffer_size, &records_count));
+    ASSERT_GT(records_count, 0u);
+    metrics_buffer->resize(metrics_buffer_size);
+    ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeCalculateMetrics(handle_, buffer, metrics_buffer->data(),
+                                                           metrics_buffer->size(), &records_count));
+    *kernel_name =
+        reinterpret_cast<pti_metrics_scope_record_t*>(metrics_buffer->data())->_kernel_name;
+    ASSERT_NE(*kernel_name, nullptr);
+  }
+
+  std::array<const char*, 2> metric_names_ = {"GpuTime", "GpuCoreClocks"};
+  static constexpr size_t kLargeBufferSize = 8 * 1024 * 1024;
+  static constexpr size_t kMinBufferSize = 2048;
+  pti_scope_collection_handle_t handle_ = nullptr;
+  pti_device_handle_t device_ = nullptr;
+  std::optional<sycl::device> sycl_device_;
+};
+
+TEST_F(GemmMetricsScopeRingTest, Calculate2NullLostRecords) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  uint8_t metrics_buffer[1];
+  size_t records_count = 0;
+
+  EXPECT_EQ(PTI_ERROR_BAD_ARGUMENT,
+            ptiMetricsScopeCalculateMetrics2(handle_, buffer, metrics_buffer,
+                                             sizeof(metrics_buffer), &records_count, nullptr));
+}
+
+TEST_F(GemmMetricsScopeRingTest, BufferCreatedAtStartForProfiledDevice) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(0));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  EXPECT_EQ(props._device_handle, device_);
+  EXPECT_EQ(props._num_scopes, 0u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, CalculateEmptyBufferReturnsWarning) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(0));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  uint8_t metrics_buffer[1];
+  size_t records_count = 1;
+  size_t lost_scopes = 1;
+
+  EXPECT_EQ(PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER,
+            ptiMetricsScopeCalculateMetrics2(handle_, buffer, metrics_buffer,
+                                             sizeof(metrics_buffer), &records_count, &lost_scopes));
+  EXPECT_EQ(records_count, 0u);
+  EXPECT_EQ(lost_scopes, 0u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, CalculateEmptyBufferWithoutMetricsBuffer) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(0));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  size_t metrics_buffer_size = 1;
+  size_t records_count = 1;
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryMetricsBufferSize(
+                             handle_, buffer, &metrics_buffer_size, &records_count));
+  ASSERT_EQ(metrics_buffer_size, 0u);
+  // What a client allocates for 0 bytes, for example an empty std::vector's data()
+  std::vector<uint8_t> metrics_buffer(metrics_buffer_size);
+  size_t lost_scopes = 1;
+
+  EXPECT_EQ(PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER,
+            ptiMetricsScopeCalculateMetrics2(handle_, buffer, metrics_buffer.data(),
+                                             metrics_buffer.size(), &records_count, &lost_scopes));
+  EXPECT_EQ(records_count, 0u);
+  EXPECT_EQ(lost_scopes, 0u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, BufferCallsRejectedDuringCollection) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle_));
+  void* active_buffer = nullptr;
+  size_t buffer_size = 0;
+  size_t metrics_buffer_size = 0;
+  size_t records_count = 0;
+  size_t lost_scopes = 0;
+  uint8_t metrics_buffer[1];
+  size_t buffer_count = 0;
+
+  EXPECT_EQ(PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+            ptiMetricsScopeGetCollectionBuffersCount(handle_, &buffer_count));
+  EXPECT_EQ(PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+            ptiMetricsScopeGetCollectionBuffer(handle_, 0, &active_buffer, &buffer_size));
+  EXPECT_EQ(PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+            ptiMetricsScopeGetCollectionBufferProperties(handle_, buffer, &props));
+  EXPECT_EQ(
+      PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+      ptiMetricsScopeQueryMetricsBufferSize(handle_, buffer, &metrics_buffer_size, &records_count));
+  EXPECT_EQ(PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+            ptiMetricsScopeCalculateMetrics(handle_, buffer, metrics_buffer, sizeof(metrics_buffer),
+                                            &records_count));
+  EXPECT_EQ(PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED,
+            ptiMetricsScopeCalculateMetrics2(handle_, buffer, metrics_buffer,
+                                             sizeof(metrics_buffer), &records_count, &lost_scopes));
+
+  EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle_));
+}
+
+TEST_F(GemmMetricsScopeRingTest, AutoDetectCreatesBufferForEveryDevice) {
+  pti_result result =
+      ptiMetricsScopeConfigure(handle_, PTI_METRICS_SCOPE_AUTO_KERNEL, nullptr, 0,
+                               metric_names_.data(), static_cast<uint32_t>(metric_names_.size()));
+  // TearDown disables handle_, so skip without the fixture helper that disables it too
+  if (result == PTI_ERROR_METRICS_SCOPE_DEVICE_TYPE_NOT_UNIFORM) {
+    GTEST_SKIP() << "Devices not uniform on this host";
+  }
+  ASSERT_EQ(PTI_SUCCESS, result);
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle_));
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle_));
+  size_t buffer_count = 0;
+
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBuffersCount(handle_, &buffer_count));
+  EXPECT_EQ(buffer_count, devices.size());
+}
+
+TEST_F(GemmMetricsScopeRingTest, Calculate2ReportsLostRecords) {
+  constexpr unsigned kKernels = 20;
+  ASSERT_NO_FATAL_FAILURE(Configure(0));  // clamped to the 2048-byte minimum
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  size_t records_count = 0;
+  size_t lost_scopes = 0;
+  std::vector<uint8_t> metrics_buffer;
+
+  ASSERT_NO_FATAL_FAILURE(CalculateOnlyBuffer(&records_count, &lost_scopes, &metrics_buffer));
+  EXPECT_GT(lost_scopes, 0u) << kKernels << " kernels in a " << kMinBufferSize << " B buffer: kept "
+                             << records_count << ", lost " << lost_scopes;
+  EXPECT_EQ(records_count + lost_scopes, kKernels);
+}
+
+TEST_F(GemmMetricsScopeRingTest, MoreThan10kRecordsInOneBuffer) {
+  constexpr unsigned kKernels = 10100;
+  ASSERT_NO_FATAL_FAILURE(Configure(32 * 1024 * 1024));
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  ASSERT_GT(props._num_scopes, 10000u);
+
+  size_t metrics_buffer_size = 0;
+  size_t records_count = 0;
+  EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryMetricsBufferSize(
+                             handle_, buffer, &metrics_buffer_size, &records_count));
+  EXPECT_EQ(records_count, props._num_scopes);
+}
+
+TEST_F(GemmMetricsScopeRingTest, StartClearsPreviousCollection) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(3));
+  ASSERT_NO_FATAL_FAILURE(Collect(2));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+
+  EXPECT_EQ(props._num_scopes, 2u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, DiscardedCollectionNotCountedAsLost) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(3));
+  ASSERT_NO_FATAL_FAILURE(Collect(2));
+  size_t lost_scopes = 0xC0FFEE;
+  ASSERT_NO_FATAL_FAILURE(GetLostScopes(&lost_scopes));
+
+  EXPECT_EQ(lost_scopes, 0u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, LostCountCoversLastCollectionOnly) {
+  constexpr unsigned kKernels = 20;
+  ASSERT_NO_FATAL_FAILURE(Configure(0));  // clamped to the 2048-byte minimum
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  size_t lost_scopes = 0;
+  ASSERT_NO_FATAL_FAILURE(GetLostScopes(&lost_scopes));
+
+  EXPECT_EQ(props._num_scopes + lost_scopes, kKernels);
+}
+
+TEST_F(GemmMetricsScopeRingTest, SetBufferSizeKeepsPreviousCollection) {
+  unsigned kernels = 0;
+  size_t record_size = 0;
+  ASSERT_NO_FATAL_FAILURE(KernelsOverflowingMinimumBuffer(&kernels, &record_size));
+  ASSERT_NO_FATAL_FAILURE(Collect(kernels));
+
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle_, 0));
+
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  EXPECT_EQ(props._num_scopes, kernels);
+}
+
+TEST_F(GemmMetricsScopeRingTest, SetBufferSizeAppliesAtNextStart) {
+  unsigned kernels = 0;
+  size_t record_size = 0;
+  ASSERT_NO_FATAL_FAILURE(KernelsOverflowingMinimumBuffer(&kernels, &record_size));
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle_, 0));
+
+  ASSERT_NO_FATAL_FAILURE(Collect(kernels));
+
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  EXPECT_LT(props._num_scopes, kernels)
+      << "record size " << record_size << " B, buffer " << kMinBufferSize << " B, " << kernels
+      << " kernels, " << props._num_scopes << " kept";
+}
+
+TEST_F(GemmMetricsScopeRingTest, DefaultBufferSizeKeepsManyScopes) {
+  constexpr unsigned kKernels = 20;
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeConfigure(handle_, PTI_METRICS_SCOPE_AUTO_KERNEL, &device_,
+                                                  1, metric_names_.data(),
+                                                  static_cast<uint32_t>(metric_names_.size())));
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+
+  EXPECT_EQ(props._num_scopes, kKernels);
+}
+
+TEST_F(GemmMetricsScopeRingTest, StaleBufferHandleRejected) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  void* first_collection_buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&first_collection_buffer, &props));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  size_t metrics_buffer_size = 0;
+  size_t records_count = 0;
+
+  EXPECT_EQ(PTI_ERROR_BAD_ARGUMENT,
+            ptiMetricsScopeQueryMetricsBufferSize(handle_, first_collection_buffer,
+                                                  &metrics_buffer_size, &records_count));
+}
+
+TEST_F(GemmMetricsScopeRingTest, ReconfigureResetsLostCount) {
+  ASSERT_NO_FATAL_FAILURE(Configure(0));
+  ASSERT_NO_FATAL_FAILURE(Collect(20));
+  size_t lost_scopes = 0;
+  ASSERT_NO_FATAL_FAILURE(GetLostScopes(&lost_scopes));
+  ASSERT_GT(lost_scopes, 0u);
+
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  ASSERT_NO_FATAL_FAILURE(GetLostScopes(&lost_scopes));
+
+  EXPECT_EQ(lost_scopes, 0u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, OneBufferPerDeviceMultiThreaded) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle_));
+  RunGemmThreadsPerDevice(4, 5, {device_});
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle_));
+
+  size_t buffer_count = 0;
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeGetCollectionBuffersCount(handle_, &buffer_count));
+  EXPECT_EQ(buffer_count, 1u);
+}
+
+TEST_F(GemmMetricsScopeRingTest, QueryEstimateKeepsRequestedScopes) {
+  constexpr unsigned kKernels = 10;
+  size_t estimated_size = 0;
+  ASSERT_NO_FATAL_FAILURE(Configure(0));
+  ASSERT_EQ(PTI_SUCCESS,
+            ptiMetricsScopeQueryCollectionBufferSize(handle_, kKernels, &estimated_size));
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeSetCollectionBufferSize(handle_, estimated_size));
+  ASSERT_NO_FATAL_FAILURE(Collect(kKernels));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+
+  size_t lost_scopes = 0;
+  ASSERT_NO_FATAL_FAILURE(GetLostScopes(&lost_scopes));
+  const size_t record_size = (props._num_scopes > 0) ? props._buffer_size / props._num_scopes : 0;
+
+  EXPECT_EQ(props._num_scopes + lost_scopes, kKernels);
+  // The estimate assumes a raw record of at most 960 bytes; larger records keep fewer kernels
+  if (record_size * kKernels <= estimated_size) {
+    EXPECT_EQ(props._num_scopes, kKernels)
+        << "record size " << record_size << " B, estimate " << estimated_size << " B";
+  } else {
+    std::cout << "Record size " << record_size << " B exceeds the per-kernel estimate ("
+              << estimated_size / kKernels << " B); kept " << props._num_scopes << " of "
+              << kKernels << std::endl;
+  }
+}
+
+TEST_F(GemmMetricsScopeRingTest, QueryEstimateAbove10000Scopes) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  size_t size_10000 = 0;
+  size_t size_20000 = 0;
+
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle_, 10000, &size_10000));
+  EXPECT_EQ(PTI_SUCCESS, ptiMetricsScopeQueryCollectionBufferSize(handle_, 20000, &size_20000));
+  EXPECT_EQ(size_20000, 2 * size_10000);
+}
+
+TEST_F(GemmMetricsScopeRingTest, QueryEstimateCappedAtMaximumBufferSize) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  constexpr size_t kMaxBufferSize = 1024 * 1024 * 1024;
+  size_t estimated_size = 0;
+
+  EXPECT_EQ(PTI_SUCCESS,
+            ptiMetricsScopeQueryCollectionBufferSize(handle_, SIZE_MAX, &estimated_size));
+  EXPECT_EQ(estimated_size, kMaxBufferSize);
+}
+
+TEST_F(GemmMetricsScopeRingTest, QueryEstimateNullOutput) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+
+  EXPECT_EQ(PTI_ERROR_BAD_ARGUMENT, ptiMetricsScopeQueryCollectionBufferSize(handle_, 10, nullptr));
+}
+
+TEST_F(GemmMetricsScopeRingTest, CalculatePartialBufferStaysInBounds) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(3));
+  void* buffer = nullptr;
+  pti_metrics_scope_collection_buffer_properties_t props;
+  ASSERT_NO_FATAL_FAILURE(GetOnlyBuffer(&buffer, &props));
+  size_t full_size = 0;
+  size_t records_count = 0;
+  ASSERT_EQ(PTI_SUCCESS,
+            ptiMetricsScopeQueryMetricsBufferSize(handle_, buffer, &full_size, &records_count));
+  ASSERT_EQ(records_count, 3u);
+  std::vector<uint8_t> full(full_size);
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeCalculateMetrics(handle_, buffer, full.data(), full.size(),
+                                                         &records_count));
+  const size_t values_size = metric_names_.size() * sizeof(pti_value_t);
+  const auto* full_first = reinterpret_cast<pti_metrics_scope_record_t*>(full.data());
+  const std::vector<uint8_t> expected_values(
+      reinterpret_cast<const uint8_t*>(full_first->_metrics_values),
+      reinterpret_cast<const uint8_t*>(full_first->_metrics_values) + values_size);
+
+  // Exactly one record's share, so writing a second record would overrun the vector
+  std::vector<uint8_t> partial(full_size / 3);
+  EXPECT_EQ(PTI_WARN_METRICS_SCOPE_PARTIAL_BUFFER,
+            ptiMetricsScopeCalculateMetrics(handle_, buffer, partial.data(), partial.size(),
+                                            &records_count));
+
+  ASSERT_EQ(records_count, 1u);
+  const auto* partial_first = reinterpret_cast<pti_metrics_scope_record_t*>(partial.data());
+  EXPECT_EQ(partial_first->_kernel_id, full_first->_kernel_id);
+  EXPECT_EQ(0, std::memcmp(partial_first->_metrics_values, expected_values.data(), values_size));
+}
+
+TEST_F(GemmMetricsScopeRingTest, QueryMetricsBufferSizeBeforeConfigure) {
+  int not_a_buffer = 0;
+  size_t metrics_buffer_size = 0;
+  size_t records_count = 0;
+
+  EXPECT_EQ(PTI_ERROR_BAD_ARGUMENT,
+            ptiMetricsScopeQueryMetricsBufferSize(handle_, &not_a_buffer, &metrics_buffer_size,
+                                                  &records_count));
+}
+
+TEST_F(GemmMetricsScopeRingTest, FullBufferKeepsNewestRecords) {
+  constexpr unsigned kOldKernels = 40;
+  constexpr unsigned kNewKernels = 20;
+  constexpr size_t kRecordsToKeep = 5;
+  size_t record_size = 0;
+  ASSERT_NO_FATAL_FAILURE(MeasureRecordSize(&record_size));
+  ASSERT_EQ(PTI_SUCCESS,
+            ptiMetricsScopeSetCollectionBufferSize(handle_, kRecordsToKeep * record_size));
+  sycl::queue queue(*sycl_device_, sycl::property::queue::in_order());
+
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStartCollection(handle_));
+  RunNamedKernels<RingOldKernel>(queue, kOldKernels);
+  RunNamedKernels<RingNewKernel>(queue, kNewKernels);
+  ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeStopCollection(handle_));
+  size_t records_count = 0;
+  size_t lost_scopes = 0;
+  std::vector<uint8_t> metrics_buffer;
+  ASSERT_NO_FATAL_FAILURE(CalculateOnlyBuffer(&records_count, &lost_scopes, &metrics_buffer));
+
+  EXPECT_EQ(records_count + lost_scopes, kOldKernels + kNewKernels)
+      << "record size " << record_size << " B: kept " << records_count << ", lost " << lost_scopes;
+  ASSERT_GT(records_count, 0u);
+  ASSERT_LE(records_count, kNewKernels) << "record size " << record_size << " B";
+  const auto* records = reinterpret_cast<pti_metrics_scope_record_t*>(metrics_buffer.data());
+  for (size_t i = 0; i < records_count; ++i) {
+    ASSERT_NE(records[i]._kernel_name, nullptr);
+    EXPECT_NE(std::strstr(records[i]._kernel_name, "RingNewKernel"), nullptr)
+        << "record " << i << " is " << records[i]._kernel_name;
+    if (i > 0) {
+      EXPECT_GT(records[i]._kernel_id, records[i - 1]._kernel_id) << "record " << i;
+    }
+  }
+}
+
+TEST_F(GemmMetricsScopeRingTest, KernelNameSurvivesLaterCollection) {
+  // The next Start discards this collection's records
+  ASSERT_NO_FATAL_FAILURE(Configure(0));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  std::vector<uint8_t> metrics_buffer;
+  const char* kernel_name = nullptr;
+  ASSERT_NO_FATAL_FAILURE(CalculateFirstKernelName(&metrics_buffer, &kernel_name));
+  const std::string expected_name = kernel_name;
+
+  ASSERT_NO_FATAL_FAILURE(Collect(3));
+
+  EXPECT_STREQ(kernel_name, expected_name.c_str());
+}
+
+TEST_F(GemmMetricsScopeRingTest, KernelNameSurvivesReconfigure) {
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  std::vector<uint8_t> metrics_buffer;
+  const char* kernel_name = nullptr;
+  ASSERT_NO_FATAL_FAILURE(CalculateFirstKernelName(&metrics_buffer, &kernel_name));
+  const std::string expected_name = kernel_name;
+
+  // Configure rebuilds the collection buffers
+  ASSERT_NO_FATAL_FAILURE(Configure(kLargeBufferSize));
+
+  EXPECT_STREQ(kernel_name, expected_name.c_str());
 }

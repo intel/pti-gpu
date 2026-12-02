@@ -92,6 +92,9 @@ typedef enum {
   PTI_WARN_METRICS_SCOPE_PARTIAL_BUFFER = 157,  //!< Warning: partial buffer populated in metrics scope
   PTI_WARN_BUFFER_NOT_FINALIZED = 158, //!< Warning: current buffer not finalized, cannot create new buffer
   PTI_ERROR_METRICS_SCOPE_DEVICE_TYPE_NOT_UNIFORM = 159, //!< Requested devices are not the same type
+  PTI_WARN_METRICS_SCOPE_EMPTY_BUFFER = 160, //!< Warning: the collection buffer holds no records
+  PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED = 161, //!< The call needs a stopped collection:
+                                                        //!< call ptiMetricsScopeStopCollection first
 
   PTI_ERROR_INTERNAL = 200,  //!< internal error
 
