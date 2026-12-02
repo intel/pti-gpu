@@ -649,6 +649,24 @@ struct ZeGraph {
   // Cmdlists that auto-entered capture via fork detection.
   // Cleaned up on EndGraphCapture if not already joined.
   std::set<ze_command_list_handle_t> forked_command_lists_;
+
+  // Set when the graph is executed while collection is paused. Those
+  // executions leave the graph's collector-owned events signaled; the first
+  // collected execution afterwards must wait for them and reset them.
+  std::atomic<bool> executed_while_paused_{false};
+
+  // Completion markers of executions while paused, appended after each one
+  // and waited on by the first collected execution. Guarded by graphs_mutex_.
+  // In-order immediate command lists: a collector-owned counter-based event
+  // per list, signaled after each execution; it tracks the latest one.
+  std::map<ze_command_list_handle_t, ze_event_handle_t> paused_counter_events_;
+  // Other immediate command lists: an event-cache event per execution,
+  // signaled by a barrier appended after it; released once signaled.
+  std::vector<ze_event_handle_t> paused_markers_;
+  // Immediate command lists where appending a marker after an execution
+  // failed, with their descriptor generation; the first collected execution
+  // synchronizes on these instead, if they are still alive.
+  std::map<ze_command_list_handle_t, uintptr_t> paused_unmarked_lists_;
 };
 
 // Global graph tracking data structures
@@ -780,6 +798,7 @@ struct ZeCommand {
   bool implicit_scaling_;
   bool immediate_;
   bool graph_command_;  // true if this command is part of a graph execution (event is owned by graph)
+  uintptr_t command_list_generation_;  // graph replay clones: generation of command_list_'s descriptor
 };
 
 
@@ -885,6 +904,7 @@ struct ZeDeviceSubmissions {
     command->index_timestamps_on_commands_completion_ = nullptr;   // indices to timestamps_on_commands_completion_
     command->index_timestamps_on_event_reset_ = nullptr;
     command->graph_command_ = false;
+    command->command_list_generation_ = 0;
 
     return command;
   }
@@ -1139,6 +1159,16 @@ struct ZeCommandQueue {
 constexpr static int number_timestamps_per_slice_ = 128;
 constexpr static int cache_line_size_ = 64;
 
+// Coordinates host synchronization on a command list handle with its
+// destruction, per command list. Shared by the descriptor and any thread
+// synchronizing on the handle, so it outlives the descriptor if needed.
+struct ZeCommandListLifetime {
+  std::shared_mutex mutex_;
+  // Set under mutex_ held exclusively by the enter callback of
+  // zeCommandListDestroy, before the native handle is destroyed.
+  bool destroying_ = false;
+};
+
 struct ZeCommandList {
   ZeCommandList() = default;
   ZeCommandList(const ZeCommandList&) = delete;
@@ -1183,6 +1213,15 @@ struct ZeCommandList {
   bool graph_capturing_ = false;
   ZeGraph* graph_capture_target_ = nullptr;
   ZeGraph* pending_graph_capture_ = nullptr;  // Heap-allocated for BeginGraphCaptureExp path
+  // Set when the command list is executed while collection is paused. Those
+  // executions leave the command list's collector-owned events signaled; the
+  // first collected execution afterwards must wait for and reset them. Each
+  // execution while paused resets timestamp_event_to_signal_ first, so it
+  // marks the completion of the latest one.
+  std::atomic<bool> executed_while_paused_{false};
+  // A thread synchronizing on the handle holds lifetime_->mutex_ shared during
+  // the wait, so the destroy, which takes it exclusively first, waits for it.
+  std::shared_ptr<ZeCommandListLifetime> lifetime_ = std::make_shared<ZeCommandListLifetime>();
 };
 
 typedef void (*OnZeFunctionFinishCallback)(std::vector<uint64_t> *kids, FLOW_DIR flow_dir, API_TRACING_ID api_id, uint64_t started, uint64_t ended);
@@ -3108,6 +3147,11 @@ class ZeCollector {
     if (it != command_lists_.end()) {
       std::unique_ptr<ZeCommandList> old(it->second);
       command_lists_.erase(it);
+      // The handle was reused before the old destroy callback ran: drop the
+      // graph state still referring to the old command list.
+      if (old->immediate_) {
+        ForgetPausedImmediateList(command_list);
+      }
       if (!ReleaseCommandListResources(*old, 0)) {
         // Keep timestamp storage alive for submissions still borrowing it.
         std::cerr << "[WARNING] Deferring cleanup of reused command-list state" << std::endl;
@@ -3171,6 +3215,400 @@ class ZeCollector {
     }
     commands.clear();
     queries.clear();
+  }
+
+  // Executions of a command list or graph while collection is paused are not
+  // tracked, so the collector-owned events they signal stay signaled. That is
+  // harmless while paused (the application never references these events),
+  // but the first collected execution afterwards needs them unsignaled, or
+  // their status and timestamps would come from the paused executions.
+  // Resets the owned events used by the recorded commands. The caller has
+  // already waited for the paused executions to complete and processed the
+  // pending submissions, so there is no wait here: processing may have reset
+  // some of these events already, and waiting on those would never return.
+  void ResetEventsUsedWhilePaused(const std::vector<ZeCommand*>& commands,
+                                  const std::vector<ZeCommandMetricQuery*>& queries) {
+    std::set<ze_event_handle_t> events;
+    for (auto* command : commands) {
+      if (command != nullptr && event_cache_.QueryEvent(command->event_)) {
+        events.insert(command->event_);
+      }
+    }
+    for (auto* query : queries) {
+      if (query == nullptr) {
+        continue;
+      }
+      if (event_cache_.QueryEvent(query->metric_query_event_)) {
+        events.insert(query->metric_query_event_);
+      }
+      // The paused executions also completed the metric query; reset it as
+      // QueryKernelCommandMetrics() does after reading its data.
+      if (query->metric_query_ != nullptr) {
+        query_pools_.ResetQuery(query->metric_query_);
+      }
+    }
+    for (auto event : events) {
+      event_cache_.ResetEvent(event);
+    }
+  }
+
+  // Called at enter of an execution of non-immediate command lists while
+  // collection is paused. Executions of a command list do not overlap, so the
+  // previous one has completed and its end-of-list event is signaled. Reset
+  // it, without waiting, so only this execution signals it: the first
+  // collected execution can then wait on it for the latest paused execution.
+  // Before the first execution while paused, process the submissions of
+  // earlier collected executions, whose events this one will signal again.
+  void PrepareToExecuteCommandListsWhilePaused(const ze_command_list_handle_t* cmdlists, uint32_t count) {
+    if (cmdlists == nullptr) {
+      return;
+    }
+    std::shared_lock<std::shared_mutex> lock(command_lists_mutex_);
+    for (uint32_t i = 0; i < count; i++) {
+      auto it = command_lists_.find(cmdlists[i]);
+      if (it != command_lists_.end() && !it->second->immediate_ &&
+          !it->second->executed_while_paused_.load(std::memory_order_acquire)) {
+        ProcessAllCommandsSubmitted(nullptr);
+        break;
+      }
+    }
+    for (uint32_t i = 0; i < count; i++) {
+      auto it = command_lists_.find(cmdlists[i]);
+      if (it == command_lists_.end() || it->second->immediate_ ||
+          it->second->timestamp_event_to_signal_ == nullptr) {
+        continue;
+      }
+      if (ZE_FUNC(zeEventHostReset)(it->second->timestamp_event_to_signal_) != ZE_RESULT_SUCCESS) {
+        std::cerr << "[ERROR] Failed to reset timestamp event" << std::endl;
+      }
+    }
+  }
+
+  // Called at exit of a failed execution. Its enter callback reset the
+  // end-of-list events, which nothing will signal now; signal them again,
+  // as there is no execution in flight, so the next execution's wait on them
+  // returns.
+  void RestoreEndOfListEvents(const ze_command_list_handle_t* cmdlists, uint32_t count) {
+    if (cmdlists == nullptr) {
+      return;
+    }
+    std::shared_lock<std::shared_mutex> lock(command_lists_mutex_);
+    for (uint32_t i = 0; i < count; i++) {
+      auto it = command_lists_.find(cmdlists[i]);
+      if (it == command_lists_.end() || it->second->immediate_ ||
+          it->second->timestamp_event_to_signal_ == nullptr) {
+        continue;
+      }
+      if (ZE_FUNC(zeEventHostSignal)(it->second->timestamp_event_to_signal_) != ZE_RESULT_SUCCESS) {
+        std::cerr << "[ERROR] Failed to signal timestamp event" << std::endl;
+      }
+    }
+  }
+
+  // Called at exit of a successful execution that is not collected: flags the
+  // non-immediate command lists so the next collected execution resets their
+  // events.
+  void MarkCommandListsExecutedWhilePaused(const ze_command_list_handle_t* cmdlists, uint32_t count) {
+    if (cmdlists == nullptr) {
+      return;
+    }
+    std::shared_lock<std::shared_mutex> lock(command_lists_mutex_);
+    for (uint32_t i = 0; i < count; i++) {
+      auto it = command_lists_.find(cmdlists[i]);
+      if (it != command_lists_.end() && !it->second->immediate_) {
+        it->second->executed_while_paused_.store(true, std::memory_order_release);
+      }
+    }
+  }
+
+  ZeGraph* FindExecutableGraphSource(ze_executable_graph_handle_t exec_graph) {
+    std::shared_lock<std::shared_mutex> lock(executable_graphs_mutex_);
+    auto it = executable_to_source_graph_.find(exec_graph);
+    return it == executable_to_source_graph_.end() ? nullptr : it->second;
+  }
+
+  // Replays of a graph reuse the same physical events. Waits for every command
+  // list that has an in-flight collected replay of this graph, then processes
+  // the drained commands, so another replay can signal the events again.
+  void DrainCollectedGraphReplays(ZeGraph* graph_info) {
+    std::set<ze_event_handle_t> graph_events;
+    graphs_mutex_.lock_shared();
+    for (auto cmd : graph_info->commands_) {
+      if (cmd->event_ != nullptr) {
+        graph_events.insert(cmd->event_);
+      }
+    }
+    graphs_mutex_.unlock_shared();
+
+    std::map<ze_command_list_handle_t, uintptr_t> lists_to_wait;
+    global_device_submissions_mutex_.lock_shared();
+    for (auto cmd : local_device_submissions_.commands_submitted_) {
+      if (cmd->command_list_ != nullptr && graph_events.count(cmd->event_)) {
+        lists_to_wait[cmd->command_list_] = cmd->command_list_generation_;
+      }
+    }
+    global_device_submissions_mutex_.unlock_shared();
+
+    // Skips command lists destroyed, being destroyed, or whose handle was reused.
+    for (auto& [list, generation] : lists_to_wait) {
+      HostSynchronizeLiveImmediateList(list, generation);
+    }
+    ProcessAllCommandsSubmitted(nullptr);
+  }
+
+  // Called at enter of a graph execution while collection is paused. Before
+  // the first one, drain the collected replays, whose events it will signal
+  // again.
+  void PrepareGraphExecutionWhilePaused(ze_executable_graph_handle_t exec_graph) {
+    if (local_device_submissions_.IsFinalized()) {
+      return;
+    }
+    ZeGraph* graph_info = FindExecutableGraphSource(exec_graph);
+    if (graph_info != nullptr && !graph_info->executed_while_paused_.load(std::memory_order_acquire)) {
+      DrainCollectedGraphReplays(graph_info);
+    }
+  }
+
+  // Called at exit of a successful graph execution that is not collected.
+  // Flags the graph, and appends a completion marker after the execution,
+  // which the next collected execution waits on before resetting the graph's
+  // events: waiting on the events themselves would return as soon as an
+  // earlier execution signaled them, as they are not reset while paused.
+  void MarkGraphExecutedWhilePaused(ze_command_list_handle_t command_list,
+                                    ze_executable_graph_handle_t exec_graph) {
+    ZeGraph* graph_info = FindExecutableGraphSource(exec_graph);
+    if (graph_info == nullptr) {
+      return;
+    }
+
+    bool found = false;
+    bool immediate = false;
+    bool in_order = false;
+    uintptr_t generation = 0;
+    ze_context_handle_t context = nullptr;
+    ze_device_handle_t device = nullptr;
+    command_lists_mutex_.lock_shared();
+    auto it = command_lists_.find(command_list);
+    if (it != command_lists_.end()) {
+      found = true;
+      generation = it->second->generation_;
+      immediate = it->second->immediate_;
+      in_order = it->second->in_order_;
+      context = it->second->context_;
+      device = it->second->device_;
+    }
+    command_lists_mutex_.unlock_shared();
+    // A graph appended to a non-immediate command list runs when that list is
+    // executed, not here; graph replays are only tracked on immediate lists.
+    if (!found || !immediate) {
+      return;
+    }
+
+    std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
+    bool marked = false;
+    if (in_order && ZE_HAVE_FUNC(zeEventCounterBasedCreate)) {
+      // A counter-based event signaled on an in-order list completes with the
+      // latest signal, so one event per list tracks the latest execution and
+      // never needs a reset.
+      ze_event_handle_t& event = graph_info->paused_counter_events_[command_list];
+      const bool created = (event == nullptr);
+      if (created) {
+        ze_event_counter_based_desc_t desc = {
+            ZE_STRUCTURE_TYPE_EVENT_COUNTER_BASED_DESC, nullptr,
+            ZE_EVENT_COUNTER_BASED_FLAG_IMMEDIATE | ZE_EVENT_COUNTER_BASED_FLAG_HOST_VISIBLE,
+            ZE_EVENT_SCOPE_FLAG_HOST, ZE_EVENT_SCOPE_FLAG_HOST};
+        if (ZE_FUNC(zeEventCounterBasedCreate)(context, device, &desc, &event) != ZE_RESULT_SUCCESS) {
+          event = nullptr;
+        }
+      }
+      if (event != nullptr) {
+        marked = (ZE_FUNC(zeCommandListAppendSignalEvent)(command_list, event) == ZE_RESULT_SUCCESS);
+        if (!marked && created) {
+          // Never signaled: waiting on it would never return. An existing
+          // event is kept, as it tracks an earlier execution.
+          ZE_FUNC(zeEventDestroy)(event);
+          event = nullptr;
+        }
+      }
+      if (event == nullptr) {
+        graph_info->paused_counter_events_.erase(command_list);
+      }
+    }
+    if (!marked) {
+      // Release the markers of executions that have completed.
+      auto& markers = graph_info->paused_markers_;
+      for (auto mit = markers.begin(); mit != markers.end();) {
+        if (ZE_FUNC(zeEventQueryStatus)(*mit) == ZE_RESULT_SUCCESS) {
+          event_cache_.ReleaseEvent(*mit);
+          mit = markers.erase(mit);
+        } else {
+          ++mit;
+        }
+      }
+      // A barrier signals its event after all earlier commands in the list
+      // complete, on in-order and out-of-order lists alike.
+      ze_event_handle_t marker = event_cache_.GetEvent(context);
+      if (marker != nullptr &&
+          ZE_FUNC(zeCommandListAppendBarrier)(command_list, marker, 0, nullptr) == ZE_RESULT_SUCCESS) {
+        markers.push_back(marker);
+        marked = true;
+      } else {
+        event_cache_.ReleaseEvent(marker);
+      }
+    }
+    if (!marked) {
+      // Without a marker, the first collected execution synchronizes on the
+      // whole command list to wait for this execution.
+      std::cerr << "[WARNING] Failed to mark graph execution while collection is paused" << std::endl;
+      graph_info->paused_unmarked_lists_[command_list] = generation;
+    }
+    graph_info->executed_while_paused_.store(true, std::memory_order_release);
+  }
+
+  // Synchronizes on an immediate command list recorded earlier, unless it has
+  // been destroyed, is being destroyed, or its handle now belongs to another
+  // command list (generation mismatch): a destroyed list has no work left,
+  // and a reused handle runs unrelated work. Holds the command list's own
+  // lifetime lock shared during the wait, so only a destroy of this command
+  // list waits for it; command_lists_mutex_ is released before the wait.
+  bool HostSynchronizeLiveImmediateList(ze_command_list_handle_t command_list, uintptr_t generation) {
+    std::shared_ptr<ZeCommandListLifetime> lifetime;
+    {
+      std::shared_lock<std::shared_mutex> lock(command_lists_mutex_);
+      auto it = command_lists_.find(command_list);
+      if (it == command_lists_.end() || it->second->generation_ != generation) {
+        return true;
+      }
+      lifetime = it->second->lifetime_;
+    }
+    // The destroy may have started after the lookup: it sets destroying_
+    // before the native destroy, and this checks it under the same lock.
+    std::shared_lock<std::shared_mutex> list_lock(lifetime->mutex_);
+    if (lifetime->destroying_) {
+      return true;
+    }
+    return ZE_FUNC(zeCommandListHostSynchronize)(command_list, UINT64_MAX) == ZE_RESULT_SUCCESS;
+  }
+
+  // Finds the lifetime of a command list, by handle and optional generation.
+  std::shared_ptr<ZeCommandListLifetime> FindCommandListLifetime(ze_command_list_handle_t command_list,
+                                                                 uintptr_t* generation) {
+    std::shared_lock<std::shared_mutex> lock(command_lists_mutex_);
+    auto it = command_lists_.find(command_list);
+    if (it == command_lists_.end()) {
+      return nullptr;
+    }
+    if (*generation == 0) {
+      *generation = it->second->generation_;
+    } else if (*generation != it->second->generation_) {
+      return nullptr;
+    }
+    return it->second->lifetime_;
+  }
+
+  // Waits on the completion markers of the graph's executions while paused.
+  // Takes the markers out of the graph first, so a concurrent destroy of an
+  // immediate command list cannot destroy a counter-based event being waited
+  // on; the next execution while paused creates new ones. Returns false if a
+  // wait failed; the markers whose wait failed are then put back, so the next
+  // collected execution waits on them again instead of finding none.
+  bool WaitForGraphExecutionsWhilePaused(ZeGraph* graph_info) {
+    // Counter-based events, with the generation of the list each was created
+    // for, to tell on put-back whether that list is still alive.
+    std::map<ze_command_list_handle_t, std::pair<ze_event_handle_t, uintptr_t>> counter_events;
+    std::vector<ze_event_handle_t> markers;
+    std::map<ze_command_list_handle_t, uintptr_t> unmarked_lists;
+    {
+      // command_lists_mutex_ before graphs_mutex_, as in DestroyCommandList().
+      // The destroy of a list forgets its counter-based event under both
+      // locks, so each event left belongs to the list's current generation.
+      std::shared_lock<std::shared_mutex> list_lock(command_lists_mutex_);
+      std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
+      for (auto& [list, event] : graph_info->paused_counter_events_) {
+        auto it = command_lists_.find(list);
+        counter_events[list] = {event, it == command_lists_.end() ? 0 : it->second->generation_};
+      }
+      graph_info->paused_counter_events_.clear();
+      markers.swap(graph_info->paused_markers_);
+      unmarked_lists.swap(graph_info->paused_unmarked_lists_);
+    }
+
+    std::map<ze_command_list_handle_t, uintptr_t> failed_lists;
+    std::map<ze_command_list_handle_t, std::pair<ze_event_handle_t, uintptr_t>> failed_counter_events;
+    std::vector<ze_event_handle_t> failed_markers;
+    for (auto& [list, generation] : unmarked_lists) {
+      if (!HostSynchronizeLiveImmediateList(list, generation)) {
+        failed_lists.emplace(list, generation);
+      }
+    }
+    for (auto& [list, entry] : counter_events) {
+      if (ZE_FUNC(zeEventHostSynchronize)(entry.first, UINT64_MAX) == ZE_RESULT_SUCCESS) {
+        ZE_FUNC(zeEventDestroy)(entry.first);
+      } else {
+        failed_counter_events.emplace(list, entry);
+      }
+    }
+    for (auto marker : markers) {
+      if (ZE_FUNC(zeEventHostSynchronize)(marker, UINT64_MAX) == ZE_RESULT_SUCCESS) {
+        event_cache_.ReleaseEvent(marker);
+      } else {
+        failed_markers.push_back(marker);
+      }
+    }
+    if (failed_lists.empty() && failed_counter_events.empty() && failed_markers.empty()) {
+      return true;
+    }
+
+    std::cerr << "[ERROR] Failed to wait for graph executed while collection was paused" << std::endl;
+    std::shared_lock<std::shared_mutex> list_lock(command_lists_mutex_);
+    std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
+    for (auto& [list, entry] : failed_counter_events) {
+      auto it = command_lists_.find(list);
+      const bool alive = it != command_lists_.end() && it->second->generation_ == entry.second;
+      // Not put back if the list was destroyed, as its work is done, or if an
+      // event was created meanwhile for the same in-order list, as that one
+      // completes after this one.
+      if (alive && graph_info->paused_counter_events_.emplace(list, entry.first).second) {
+        continue;
+      }
+      ZE_FUNC(zeEventDestroy)(entry.first);
+    }
+    auto& paused_markers = graph_info->paused_markers_;
+    paused_markers.insert(paused_markers.end(), failed_markers.begin(), failed_markers.end());
+    // A stale generation is harmless: HostSynchronizeLiveImmediateList() skips
+    // it. An entry recorded meanwhile for the same handle is kept.
+    graph_info->paused_unmarked_lists_.insert(failed_lists.begin(), failed_lists.end());
+    return false;
+  }
+
+  // Releases the completion markers of a graph's executions while paused.
+  // Caller holds graphs_mutex_; the graph is no longer executing.
+  void ReleasePausedExecutionMarkers(ZeGraph& graph_info) {
+    for (auto& [list, event] : graph_info.paused_counter_events_) {
+      ZE_FUNC(zeEventDestroy)(event);
+    }
+    graph_info.paused_counter_events_.clear();
+    for (auto marker : graph_info.paused_markers_) {
+      event_cache_.ReleaseEvent(marker);
+    }
+    graph_info.paused_markers_.clear();
+    graph_info.paused_unmarked_lists_.clear();
+  }
+
+  // Called when an immediate command list is destroyed, so it has no work in
+  // flight: destroys the counter-based events created for it, and forgets it
+  // as a list to synchronize on, so a reused handle is never synchronized on.
+  // Caller holds command_lists_mutex_.
+  void ForgetPausedImmediateList(ze_command_list_handle_t command_list) {
+    std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
+    for (auto& [handle, graph] : graphs_) {
+      auto it = graph->paused_counter_events_.find(command_list);
+      if (it != graph->paused_counter_events_.end()) {
+        ZE_FUNC(zeEventDestroy)(it->second);
+        graph->paused_counter_events_.erase(it);
+      }
+      graph->paused_unmarked_lists_.erase(command_list);
+    }
   }
 
   // Caller holds command_lists_mutex_; a failed wait leaves all storage intact.
@@ -3244,12 +3682,20 @@ class ZeCollector {
     ReleaseRetiredCommandLists();
     auto it = command_lists_.find(command_list);
     if (it != command_lists_.end() && it->second->generation_ == generation) {
-      if (!ReleaseCommandListResources(*it->second, UINT64_MAX)) {
-        std::cerr << "[ERROR] Timestamp event is not signaled" << std::endl;
-        return;
-      }
-      delete it->second;
+      // The native command list is already destroyed: drop the descriptor and
+      // the graph state referring to it even if its resources cannot be
+      // released yet.
+      std::unique_ptr<ZeCommandList> desc(it->second);
       command_lists_.erase(it);
+      if (desc->immediate_) {
+        ForgetPausedImmediateList(command_list);
+      }
+      if (!ReleaseCommandListResources(*desc, UINT64_MAX)) {
+        std::cerr << "[ERROR] Timestamp event is not signaled" << std::endl;
+        // Keep timestamp storage alive for submissions still borrowing it;
+        // ReleaseRetiredCommandLists() retries the release later.
+        retired_command_lists_.push_back(std::move(desc));
+      }
     }
   }
 
@@ -3271,6 +3717,8 @@ class ZeCollector {
           ProcessAllCommandsSubmitted(nullptr);  // make sure commands submitted already are processed
         }
         ReleaseRecordedCommands(it->second->commands_, it->second->metric_queries_);
+        // The released events are recreated unsignaled; nothing is left to reset.
+        it->second->executed_while_paused_.store(false, std::memory_order_relaxed);
         it->second->event_to_timestamp_seq_.clear();
         it->second->num_timestamps_ = 0;
         it->second->num_timestamps_on_event_reset_ = 0;
@@ -3319,6 +3767,9 @@ class ZeCollector {
       }
 
       if (!it->second->immediate_) {
+        // After executions while paused, the wait on the end-of-list event
+        // below waits for the latest of them (each one reset it first).
+        const bool executed_while_paused = it->second->executed_while_paused_.load(std::memory_order_acquire);
         if (it->second->timestamp_event_to_signal_) {
           auto status = ZE_FUNC(zeEventHostSynchronize)(it->second->timestamp_event_to_signal_, UINT64_MAX);
           if (status != ZE_RESULT_SUCCESS) {
@@ -3330,6 +3781,11 @@ class ZeCollector {
             std::cerr << "[ERROR] Failed to reset timestamp event" << std::endl;
             return;
           }
+        }
+        // Now reset the command events the paused executions left signaled.
+        if (executed_while_paused) {
+          ResetEventsUsedWhilePaused(it->second->commands_, it->second->metric_queries_);
+          it->second->executed_while_paused_.store(false, std::memory_order_relaxed);
         }
       }
     }
@@ -4784,6 +5240,7 @@ class ZeCollector {
   // Release all resources owned by a ZeGraph (events, metric queries, commands)
   void ReleaseGraphResources(ZeGraph& graph_info) {
     ReleaseRecordedCommands(graph_info.commands_, graph_info.metric_queries_);
+    ReleasePausedExecutionMarkers(graph_info);
   }
 
   // Called when zeExecutableGraphDestroyExp succeeds - cleanup executable graph mapping
@@ -4836,6 +5293,7 @@ class ZeCollector {
     graph_info->primary_command_list_ = command_list;
     graph_info->forked_command_lists_.clear();
     graph_info->event_to_cmdlist_.clear();
+    graph_info->executed_while_paused_.store(false, std::memory_order_relaxed);
 
     // Mark command list as in graph capture mode with pointer to graph in graphs_ map
     it->second->graph_capturing_ = true;
@@ -4946,6 +5404,7 @@ class ZeCollector {
     ze_device_handle_t device = nullptr;
     uint32_t engine_ordinal = 0;
     uint32_t engine_index = 0;
+    uintptr_t generation = 0;
 
     command_lists_mutex_.lock_shared();
     auto clit = command_lists_.find(command_list);
@@ -4953,6 +5412,7 @@ class ZeCollector {
       device = clit->second->device_;
       engine_ordinal = clit->second->engine_ordinal_;
       engine_index = clit->second->engine_index_;
+      generation = clit->second->generation_;
     }
     command_lists_mutex_.unlock_shared();
 
@@ -4967,30 +5427,25 @@ class ZeCollector {
     // different command list, so wait on every command list that currently
     // has an in-flight clone carrying one of this graph's events,
     // then process the drained commands before staging this replay.
-    {
-      std::set<ze_event_handle_t> graph_events;
+    DrainCollectedGraphReplays(graph_info);
+
+    // First collected execution after executions while paused: wait for the
+    // latest of them on their completion markers, then reset the events they
+    // left signaled.
+    if (graph_info->executed_while_paused_.load(std::memory_order_acquire)) {
+      if (!WaitForGraphExecutionsWhilePaused(graph_info)) {
+        return;
+      }
+      ProcessAllCommandsSubmitted(nullptr);
+      std::vector<ZeCommand*> commands;
+      std::vector<ZeCommandMetricQuery*> queries;
       graphs_mutex_.lock_shared();
-      for (auto cmd : graph_info->commands_) {
-        if (cmd->event_ != nullptr) {
-          graph_events.insert(cmd->event_);
-        }
-      }
+      commands = graph_info->commands_;
+      queries = graph_info->metric_queries_;
       graphs_mutex_.unlock_shared();
-
-      std::set<ze_command_list_handle_t> lists_to_wait;
-      global_device_submissions_mutex_.lock_shared();
-      for (auto cmd : local_device_submissions_.commands_submitted_) {
-        if (cmd->command_list_ != nullptr && graph_events.count(cmd->event_)) {
-          lists_to_wait.insert(cmd->command_list_);
-        }
-      }
-      global_device_submissions_mutex_.unlock_shared();
-
-      for (auto list : lists_to_wait) {
-        ZE_FUNC(zeCommandListHostSynchronize)(list, UINT64_MAX);
-      }
+      ResetEventsUsedWhilePaused(commands, queries);
+      graph_info->executed_while_paused_.store(false, std::memory_order_relaxed);
     }
-    ProcessAllCommandsSubmitted(nullptr);
 
     // Get timestamp for submit time
     uint64_t host_timestamp = 0;
@@ -5024,6 +5479,7 @@ class ZeCollector {
       // Record the command list this replay runs on, so a later replay can
       // host-synchronize on it before reusing the shared captured events.
       cmd->command_list_ = command_list;
+      cmd->command_list_generation_ = generation;
 
       local_device_submissions_.StageKernelCommand(cmd);
 
@@ -5858,22 +6314,35 @@ class ZeCollector {
   static void OnEnterCommandListDestroy(
     ze_command_list_destroy_params_t* params, void* global_data, void** instance_data) {
     auto* collector = reinterpret_cast<ZeCollector*>(global_data);
-    const std::shared_lock<std::shared_mutex> lock(collector->command_lists_mutex_);
-    auto it = collector->command_lists_.find(*params->phCommandList);
     // Capture an opaque generation, not a pointer that creation could retire.
-    *instance_data = it == collector->command_lists_.end() ? nullptr :
-        reinterpret_cast<void*>(it->second->generation_);
+    uintptr_t generation = 0;
+    auto lifetime = collector->FindCommandListLifetime(*params->phCommandList, &generation);
+    *instance_data = lifetime ? reinterpret_cast<void*>(generation) : nullptr;
+    if (lifetime) {
+      // Exclusive: waits for threads synchronizing on this command list
+      // (HostSynchronizeLiveImmediateList) before the native destroy.
+      const std::lock_guard<std::shared_mutex> list_lock(lifetime->mutex_);
+      lifetime->destroying_ = true;
+    }
   }
 
   static void OnExitCommandListDestroy(
     ze_command_list_destroy_params_t* params,
     ze_result_t result, void* global_data, void** instance_data) {
 
+    ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
     if (result == ZE_RESULT_SUCCESS) {
       UNITRACE_ASSERT(*params->phCommandList != nullptr);
-      ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
       collector->ProcessCommandsSubmitted(nullptr);
       collector->DestroyCommandList(*params->phCommandList, reinterpret_cast<uintptr_t>(*instance_data));
+    } else if (*instance_data != nullptr) {
+      // The command list is still alive.
+      uintptr_t generation = reinterpret_cast<uintptr_t>(*instance_data);
+      auto lifetime = collector->FindCommandListLifetime(*params->phCommandList, &generation);
+      if (lifetime) {
+        const std::lock_guard<std::shared_mutex> list_lock(lifetime->mutex_);
+        lifetime->destroying_ = false;
+      }
     }
   }
 
@@ -5941,13 +6410,43 @@ class ZeCollector {
     }
   }
 
+  // Collection state snapshot passed from the enter to the exit callback of an
+  // execution through instance_data, so the exit acts on what the enter did,
+  // even if collection was paused or resumed in between.
+  static void* SnapshotCollectionState(void** instance_data) {
+    *instance_data = UniController::IsCollectionEnabled() ? kExecutionCollected : kExecutionPaused;
+    return *instance_data;
+  }
+  static inline void* const kExecutionCollected = reinterpret_cast<void*>(1);
+  static inline void* const kExecutionPaused = reinterpret_cast<void*>(2);
+
+  // Exit of an execution of non-immediate command lists, for both
+  // zeCommandQueueExecuteCommandLists and
+  // zeCommandListImmediateAppendCommandListsExp.
+  void FinishExecuteCommandLists(const ze_command_list_handle_t* cmdlists, uint32_t count,
+                                 ze_result_t result, void* enter_state, std::vector<uint64_t>* kids) {
+    if (result != ZE_RESULT_SUCCESS) {
+      local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
+      RestoreEndOfListEvents(cmdlists, count);
+      return;
+    }
+    if (enter_state == kExecutionCollected && UniController::IsCollectionEnabled()) {
+      local_device_submissions_.SubmitStagedKernelCommandAndMetricQueries(event_cache_, kids);
+      return;
+    }
+    // Not collected: paused at enter, or paused after a collected enter. The
+    // execution is not tracked, so its events stay signaled.
+    local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
+    MarkCommandListsExecutedWhilePaused(cmdlists, count);
+  }
+
   static void OnEnterCommandQueueExecuteCommandLists(
       ze_command_queue_execute_command_lists_params_t* params,
-      void* global_data, void** /* instance_data */) {
+      void* global_data, void** instance_data) {
 
     ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
 
-    if (UniController::IsCollectionEnabled()) {
+    if (SnapshotCollectionState(instance_data) == kExecutionCollected) {
       uint32_t count = *params->pnumCommandLists;
       if (count == 0) {
         return;
@@ -5964,23 +6463,17 @@ class ZeCollector {
 
       ze_command_queue_handle_t queue = *(params->phCommandQueue);
       collector->PrepareToExecuteCommandLists(cmdlists, count, queue, *(params->phFence));
+    } else {
+      collector->PrepareToExecuteCommandListsWhilePaused(*params->pphCommandLists, *params->pnumCommandLists);
     }
   }
 
   static void OnExitCommandQueueExecuteCommandLists(
-      ze_command_queue_execute_command_lists_params_t* /* params */,
-      ze_result_t result, void* global_data, void** /* instance_data */, std::vector<uint64_t> *kids) {
-
-    if (result == ZE_RESULT_SUCCESS) {
-      ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
-
-      if (UniController::IsCollectionEnabled()) {
-        local_device_submissions_.SubmitStagedKernelCommandAndMetricQueries(collector->event_cache_, kids);
-      }
-    }
-    else {
-      local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
-    }
+      ze_command_queue_execute_command_lists_params_t* params,
+      ze_result_t result, void* global_data, void** instance_data, std::vector<uint64_t> *kids) {
+    ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
+    collector->FinishExecuteCommandLists(*params->pphCommandLists, *params->pnumCommandLists,
+                                         result, *instance_data, kids);
   }
 
   static void OnExitCommandQueueSynchronize(
@@ -6090,11 +6583,11 @@ class ZeCollector {
 
   static void OnEnterCommandListImmediateAppendCommandListsExp(
       ze_command_list_immediate_append_command_lists_exp_params_t* params,
-      void* global_data, void** /* instance_data */) {
+      void* global_data, void** instance_data) {
 
     ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
 
-    if (UniController::IsCollectionEnabled()) {
+    if (SnapshotCollectionState(instance_data) == kExecutionCollected) {
       collector->command_lists_mutex_.lock_shared();
 
       auto it = collector->command_lists_.find(*(params->phCommandListImmediate));
@@ -6103,24 +6596,19 @@ class ZeCollector {
                                                 it->second->device_, it->second->engine_ordinal_, it->second->engine_index_, nullptr);
       }
       collector->command_lists_mutex_.unlock_shared();
+    } else {
+      collector->PrepareToExecuteCommandListsWhilePaused(*(params->pphCommandLists), *(params->pnumCommandLists));
     }
   }
 
   static void OnExitCommandListImmediateAppendCommandListsExp(
-    ze_command_list_immediate_append_command_lists_exp_params_t* /* params */,
+    ze_command_list_immediate_append_command_lists_exp_params_t* params,
     ze_result_t result,
     void* global_data,
-    void** /* instance_data */, std::vector<uint64_t> *kids) {
+    void** instance_data, std::vector<uint64_t> *kids) {
     ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
-
-    if (UniController::IsCollectionEnabled()) {
-        if (result == ZE_RESULT_SUCCESS) {
-           local_device_submissions_.SubmitStagedKernelCommandAndMetricQueries(collector->event_cache_, kids);
-        }
-        else {
-           local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
-        }
-    }
+    collector->FinishExecuteCommandLists(*(params->pphCommandLists), *(params->pnumCommandLists),
+                                         result, *instance_data, kids);
   }
 
 #if !defined(ZEX_STRUCTURE_KERNEL_REGISTER_FILE_SIZE_EXP)
@@ -6410,34 +6898,47 @@ typedef struct _zex_kernel_register_file_size_exp_t {
 
   // Bodies shared by the Exp and Ext variants of zeCommandListAppendGraph.
   static void StageGraphExecution(void* global_data, ze_command_list_handle_t command_list,
-                                  ze_executable_graph_handle_t graph) {
-    if (!UniController::IsCollectionEnabled()) return;
+                                  ze_executable_graph_handle_t graph, void** instance_data) {
     ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
+    if (SnapshotCollectionState(instance_data) == kExecutionPaused) {
+      collector->PrepareGraphExecutionWhilePaused(graph);
+      return;
+    }
     collector->PrepareGraphExecution(command_list, graph);
   }
 
   static void SubmitGraphExecution(ze_result_t result, void* global_data,
-                                   std::vector<uint64_t> *kids) {
-    if (result != ZE_RESULT_SUCCESS || !UniController::IsCollectionEnabled()) {
+                                   ze_command_list_handle_t command_list,
+                                   ze_executable_graph_handle_t graph,
+                                   void* enter_state, std::vector<uint64_t> *kids) {
+    ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
+    if (result != ZE_RESULT_SUCCESS) {
       local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
       return;
     }
-    ZeCollector* collector = reinterpret_cast<ZeCollector*>(global_data);
+    if (enter_state != kExecutionCollected || !UniController::IsCollectionEnabled()) {
+      // Not collected: paused at enter, or paused after a collected enter.
+      // The execution is not tracked, so its events stay signaled.
+      local_device_submissions_.RevertStagedKernelCommandAndMetricQueries();
+      collector->MarkGraphExecutedWhilePaused(command_list, graph);
+      return;
+    }
     // kids let the host-side flow callback emit FLOW_H2D to each replayed kernel.
     local_device_submissions_.SubmitStagedKernelCommandAndMetricQueries(collector->event_cache_, kids);
   }
 
   static void OnEnterCommandListAppendGraphExp(
       ze_command_list_append_graph_exp_params_t* params,
-      void* global_data, void** /* instance_data */) {
-    StageGraphExecution(global_data, *(params->phCommandList), *(params->phGraph));
+      void* global_data, void** instance_data) {
+    StageGraphExecution(global_data, *(params->phCommandList), *(params->phGraph), instance_data);
   }
 
   static void OnExitCommandListAppendGraphExp(
-      ze_command_list_append_graph_exp_params_t* /* params */,
-      ze_result_t result, void* global_data, void** /* instance_data */,
+      ze_command_list_append_graph_exp_params_t* params,
+      ze_result_t result, void* global_data, void** instance_data,
       std::vector<uint64_t> *kids) {
-    SubmitGraphExecution(result, global_data, kids);
+    SubmitGraphExecution(result, global_data, *(params->phCommandList), *(params->phGraph),
+                         *instance_data, kids);
   }
 
   // Stable (Ext) graph APIs, which SYCL uses when the driver reports them. They
@@ -6493,15 +6994,16 @@ typedef struct _zex_kernel_register_file_size_exp_t {
 
   static void OnEnterCommandListAppendGraphExt(
       ze_command_list_append_graph_ext_params_t* params,
-      void* global_data, void** /* instance_data */) {
-    StageGraphExecution(global_data, *(params->phCommandList), *(params->phGraph));
+      void* global_data, void** instance_data) {
+    StageGraphExecution(global_data, *(params->phCommandList), *(params->phGraph), instance_data);
   }
 
   static void OnExitCommandListAppendGraphExt(
-      ze_command_list_append_graph_ext_params_t* /* params */,
-      ze_result_t result, void* global_data, void** /* instance_data */,
+      ze_command_list_append_graph_ext_params_t* params,
+      ze_result_t result, void* global_data, void** instance_data,
       std::vector<uint64_t> *kids) {
-    SubmitGraphExecution(result, global_data, kids);
+    SubmitGraphExecution(result, global_data, *(params->phCommandList), *(params->phGraph),
+                         *instance_data, kids);
   }
 
   #include <tracing.gen> // Auto-generated callbacks

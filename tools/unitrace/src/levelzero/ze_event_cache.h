@@ -9,6 +9,7 @@
 
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 
 #include "ze_loader.h"
@@ -81,14 +82,9 @@ class ZeEventCache {
       return false;
     }
 
-    lock_.lock_shared();
-    auto info = event_info_map_.find(event);
-    if (info == event_info_map_.end()) {
-      return false;
-    }
-    lock_.unlock_shared();
-
-    return true;
+    // True if the event was allocated from this cache's event pools.
+    std::shared_lock<std::shared_mutex> lock(lock_);
+    return event_info_map_.find(event) != event_info_map_.end();
   }
 
 
