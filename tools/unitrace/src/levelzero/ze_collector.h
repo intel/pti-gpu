@@ -3381,28 +3381,17 @@ class ZeCollector {
       return;
     }
 
-    bool found = false;
-    bool immediate = false;
-    bool in_order = false;
-    uintptr_t generation = 0;
-    ze_context_handle_t context = nullptr;
-    ze_device_handle_t device = nullptr;
-    command_lists_mutex_.lock_shared();
+    std::shared_lock<std::shared_mutex> list_lock(command_lists_mutex_);
     auto it = command_lists_.find(command_list);
-    if (it != command_lists_.end()) {
-      found = true;
-      generation = it->second->generation_;
-      immediate = it->second->immediate_;
-      in_order = it->second->in_order_;
-      context = it->second->context_;
-      device = it->second->device_;
-    }
-    command_lists_mutex_.unlock_shared();
     // A graph appended to a non-immediate command list runs when that list is
     // executed, not here; graph replays are only tracked on immediate lists.
-    if (!found || !immediate) {
+    if (it == command_lists_.end() || !it->second->immediate_) {
       return;
     }
+    const uintptr_t generation = it->second->generation_;
+    const bool in_order = it->second->in_order_;
+    ze_context_handle_t context = it->second->context_;
+    ze_device_handle_t device = it->second->device_;
 
     std::lock_guard<std::shared_mutex> graph_lock(graphs_mutex_);
     bool marked = false;

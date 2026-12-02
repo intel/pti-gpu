@@ -111,24 +111,24 @@ def categorize( schema:dict[str,int|str|dict], name:str, default='other' ):
 
 def min_p_1( val_iter:Iterator[float|int] ):
    values = sorted( val_iter )
-   match len( values ):
-      case 1: return values[0]
-      case 2: return 0.5 * fsum( values ) if isinstance( values[0], float ) else sum( values ) // 2
-      case 0: return 0
-      case _: 
-         values.sort()
-         return values[1]
+   if not values:
+      return 0
+   if len( values ) == 1:
+      return values[0]
+   if len( values ) == 2:
+      return 0.5 * fsum( values ) if isinstance( values[0], float ) else sum( values ) // 2
+   return values[1]
 
 
 def max_m_1( val_iter:Iterator[float|int] ):
    values = sorted( val_iter )
-   match len( values ):
-      case 1: return values[-1]
-      case 2: return 0.5 * fsum( values ) if isinstance( values[-1], float ) else sum( values ) // 2
-      case 0: return 0
-      case _: 
-         values.sort()
-         return values[-2]
+   if not values:
+      return 0
+   if len( values ) == 1:
+      return values[-1]
+   if len( values ) == 2:
+      return 0.5 * fsum( values ) if isinstance( values[-1], float ) else sum( values ) // 2
+   return values[-2]
 
 
 SUMMARY_LABELS = ( 'API Timing Summary',               # 0
