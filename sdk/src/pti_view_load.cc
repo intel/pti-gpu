@@ -8,12 +8,32 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <mutex>
+
 #include "pti/pti.h"
 #include "pti/pti_metrics.h"
 #include "pti/pti_metrics_scope.h"
 #include "pti/pti_pc_sampling.h"
 #include "pti/pti_view.h"
 #include "pti_lib_handler.h"
+
+#if defined(PTI_CCL_ITT_COMPILE)
+#include "itt/itt_adapter.h"
+
+// The caller has already initialized PtiLibHandler. Keep communication view
+// changes and their adapter updates ordered without holding the cache mutex
+// across a core call. See the ITT/PTI design comment in itt/itt_adapter.cc.
+static pti_result SetCommunicationViewEnabled(decltype(&ptiViewEnable) set_core_view,
+                                              bool enabled) {
+  static std::mutex control_mutex;
+  std::lock_guard<std::mutex> lock(control_mutex);
+  const auto result = set_core_view(PTI_VIEW_COMMUNICATION);
+  if (result == PTI_SUCCESS) {
+    SetIttCollectionStateAdapter(enabled);
+  }
+  return result;
+}
+#endif  // PTI_CCL_ITT_COMPILE
 
 static constexpr const char* const kInvalidString = "INVALID";
 
@@ -27,6 +47,11 @@ pti_result ptiViewEnable(pti_view_kind view_kind) {
       return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
     }
 
+#if defined(PTI_CCL_ITT_COMPILE)
+    if (view_kind == PTI_VIEW_COMMUNICATION) {
+      return SetCommunicationViewEnabled(pti::PtiLibHandler::Instance().ptiViewEnable_, true);
+    }
+#endif  // PTI_CCL_ITT_COMPILE
     return pti::PtiLibHandler::Instance().ptiViewEnable_(view_kind);
   } catch (...) {
     return pti_result::PTI_ERROR_INTERNAL;
@@ -43,6 +68,11 @@ pti_result ptiViewDisable(pti_view_kind view_kind) {
       return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
     }
 
+#if defined(PTI_CCL_ITT_COMPILE)
+    if (view_kind == PTI_VIEW_COMMUNICATION) {
+      return SetCommunicationViewEnabled(pti::PtiLibHandler::Instance().ptiViewDisable_, false);
+    }
+#endif  // PTI_CCL_ITT_COMPILE
     return pti::PtiLibHandler::Instance().ptiViewDisable_(view_kind);
   } catch (...) {
     return pti_result::PTI_ERROR_INTERNAL;

@@ -20,18 +20,11 @@
 #include "utils.h"
 
 namespace {
-static std::atomic<__itt_global *> g_itt_global_of_ccl_domain_adaptor{nullptr};
-static std::atomic<const __itt_domain *> g_ccl_domain_adaptor{nullptr};
+constexpr uint64_t kCollectionEnabledBit = 1;
+constexpr uint64_t kGenerationIncrement = 1;
 
-inline const __itt_domain *GetCacheCclDomainCollector(const __itt_domain *domain) {
-  static const char *const kCclDomain = "oneCCL::API";
-  const __itt_domain *cached = g_ccl_domain_adaptor.load(std::memory_order_relaxed);
-  if (cached != nullptr) return cached;
-  if (domain != nullptr && domain->nameA != nullptr && !std::strcmp(domain->nameA, kCclDomain)) {
-    g_ccl_domain_adaptor.store(domain, std::memory_order_relaxed);
-    return domain;
-  }
-  return nullptr;
+bool IsEnabledGeneration(uint64_t generation) {
+  return (generation & kCollectionEnabledBit) == kCollectionEnabledBit;
 }
 
 // One entry per oneCCL ITT metadata key captured into a task descriptor.
@@ -125,21 +118,6 @@ std::string IttCollector::DumpTaskDescriptor() noexcept {
   return result;
 }
 
-ITT_EXTERN_C void ITTAPI IttCollectorSetCclGlobalAndDomain(__itt_global *g,
-                                                           const __itt_domain *domain) {
-  SPDLOG_DEBUG("{}() domain: {}", __FUNCTION__, static_cast<const void *>(domain));
-  std::lock_guard<std::mutex> lock(IttCollector::Instance().initialization_mutex_);
-
-  g_ccl_domain_adaptor.store(domain, std::memory_order_release);
-  g_itt_global_of_ccl_domain_adaptor.store(g, std::memory_order_release);
-  if (g != nullptr && domain != nullptr) {
-    auto *mutable_domain = const_cast<__itt_domain *>(domain);
-    __itt_mutex_lock(&(g->mutex));
-    mutable_domain->flags = IttCollector::Instance().IsCollectionEnabled() ? 1 : 0;
-    __itt_mutex_unlock(&(g->mutex));
-  }
-}
-
 ITT_EXTERN_C void ITTAPI itt_task_begin_collector(const __itt_domain *domain,
                                                   [[maybe_unused]] __itt_id taskid,
                                                   [[maybe_unused]] __itt_id parentid,
@@ -147,8 +125,7 @@ ITT_EXTERN_C void ITTAPI itt_task_begin_collector(const __itt_domain *domain,
   SPDLOG_DEBUG("{}() Collector - domain: {}, name: {}", __FUNCTION__,
                domain ? domain->nameA : "NULL", name ? name->strA : "NULL");
 
-  if (!IttCollector::Instance().IsCollectionEnabled() || (domain == nullptr) ||
-      (GetCacheCclDomainCollector(domain) != domain)) {
+  if (domain == nullptr || !IttCollector::Instance().PrepareTaskStack()) {
     return;
   }
 
@@ -160,8 +137,7 @@ ITT_EXTERN_C void ITTAPI itt_task_begin_collector(const __itt_domain *domain,
 ITT_EXTERN_C void ITTAPI itt_task_end_collector(const __itt_domain *domain) {
   SPDLOG_DEBUG("{}() Collector - domain: {}", __FUNCTION__, domain ? domain->nameA : "NULL");
 
-  if (!IttCollector::Instance().IsCollectionEnabled() || (domain == nullptr) ||
-      (GetCacheCclDomainCollector(domain) != domain)) {
+  if (domain == nullptr || !IttCollector::Instance().PrepareTaskStack()) {
     return;
   }
 
@@ -184,29 +160,15 @@ ITT_EXTERN_C void ITTAPI itt_task_end_collector(const __itt_domain *domain) {
   IttCollector::Instance().CallbackUser(task, end);
 }
 
-// Design note: why pointer-based caching of __itt_string_handle is safe here.
-//
-// Every .so that links ittnotify statically gets its own __itt_global. Our
-// collector's __itt_api_init is therefore called once per static part (p_sycl,
-// p_tbb, p_ccl, ...). Each library creates its domains and string handles
-// exclusively through its own p, so they accumulate in that p's lists.
-//
-// The key guarantee: __itt_metadata_add is always downstream of domain
-// creation. oneCCL must create "oneCCL::API" before it can annotate any
-// metadata. It also creates its metadata key strings ("send_size", "recv_size",
-// "comm_id", "parent_comm_id", "rank", "seq_id") through the same p_ccl. These live in p_ccl's
-// string_list at the time we discover the domain in p_ccl->domain_list.
-//
-// Any other string handles from other libraries are irrelevant to our collector.
-// So there is no need to track them.
-//
+// The adapter forwards only the selected oneCCL domain. Cache its metadata
+// keys by handle after the first name match; their storage must remain valid
+// for the duration of collection.
 ITT_EXTERN_C void ITTAPI itt_metadata_add_collector(const __itt_domain *domain,
                                                     [[maybe_unused]] __itt_id id,
                                                     [[maybe_unused]] __itt_string_handle *key,
                                                     __itt_metadata_type type, size_t count,
                                                     void *data) {
-  if (!IttCollector::Instance().IsCollectionEnabled() || (domain == nullptr) ||
-      (GetCacheCclDomainCollector(domain) != domain)) {
+  if (domain == nullptr || !IttCollector::Instance().PrepareTaskStack()) {
     return;
   }
 
@@ -260,40 +222,27 @@ ITT_EXTERN_C void ITTAPI itt_metadata_add_collector(const __itt_domain *domain,
   SPDLOG_DEBUG("{}() Collector - NOT FOUND!!", __FUNCTION__);
 }
 
-void IttCollector::EnableCollection() {
-  SPDLOG_DEBUG("{}() Collector", __FUNCTION__);
-
-  auto *domain = const_cast<__itt_domain *>(GetCacheCclDomainCollector(nullptr));
-  if (domain == nullptr) {
-    SPDLOG_DEBUG("{}() Collector: oneCCL domain not yet cached", __FUNCTION__);
-  } else {
-    auto *g = g_itt_global_of_ccl_domain_adaptor.load(std::memory_order_acquire);
-    if (g != nullptr) {
-      __itt_mutex_lock(&(g->mutex));
-      domain->flags = 1;
-      __itt_mutex_unlock(&(g->mutex));
-    }  // else - don't know global for Ccl domain -
-       // so rely only on collection_state_ flag to enable collection
+void IttCollector::ClearTaskStack() {
+  while (!task_desc_.empty()) {
+    task_desc_.pop();
   }
-
-  collection_state_.store(CollectionState::kEnabled, std::memory_order_release);
 }
 
-void IttCollector::DisableCollection() {
-  SPDLOG_DEBUG("{}() Collector", __FUNCTION__);
-
-  collection_state_.store(CollectionState::kDisabled, std::memory_order_release);
-
-  auto *domain = const_cast<__itt_domain *>(GetCacheCclDomainCollector(nullptr));
-  if (domain == nullptr) {
-    SPDLOG_DEBUG("{}() Collector: oneCCL domain not yet cached", __FUNCTION__);
-    return;
+bool IttCollector::PrepareTaskStack() const {
+  const auto generation = collection_generation_.load(std::memory_order_acquire);
+  if (task_stack_generation_ != generation) {
+    ClearTaskStack();
+    task_stack_generation_ = generation;
   }
-  auto *g = g_itt_global_of_ccl_domain_adaptor.load(std::memory_order_acquire);
-  if (g != nullptr) {
-    __itt_mutex_lock(&(g->mutex));
-    domain->flags = 0;
-    __itt_mutex_unlock(&(g->mutex));
-  }  // else - don't know global for Ccl domain -
-     // so rely only on collection_state_ flag to disable collection
+  return IsEnabledGeneration(generation);
+}
+
+void IttCollector::SetCollectionEnabled(bool enabled) {
+  SPDLOG_DEBUG("{}() Collector: {}", __FUNCTION__, enabled);
+  // The interface orders communication view changes and adapter flag updates.
+  // See "Design: ITT/PTI initialization and synchronization" in itt_adapter.cc.
+  const auto generation = collection_generation_.load(std::memory_order_relaxed);
+  if (IsEnabledGeneration(generation) != enabled) {
+    collection_generation_.store(generation + kGenerationIncrement, std::memory_order_release);
+  }
 }

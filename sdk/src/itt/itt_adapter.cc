@@ -7,10 +7,14 @@
 #define INTEL_NO_MACRO_BODY
 #define INTEL_ITTNOTIFY_API_PRIVATE
 #define ITTAPI_CDECL __attribute__((visibility("default")))
+#include "itt/itt_adapter.h"
+
 #include <ittnotify.h>
 #include <ittnotify_config.h>
 #include <spdlog/spdlog.h>
 
+#include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -48,23 +52,132 @@ class GlobalIttInitializer {
   inline static const LoadTimeIttConfig configuration_adapter_ = Initialize();
 };
 
+// Design: ITT/PTI initialization and synchronization.
+//
+// ITT client initialization, PTI core initialization, and communication
+// collection enablement are separate events. Each library that statically
+// links ITT has its own __itt_global and initializes independently. ITT may
+// initialize before or after the PTI core, and may create oneCCL::API later.
+// __itt_api_init installs PTI callbacks only when the saved collector selection
+// identifies PTI. If another collector was selected, PTI returns before changing
+// the ITT client's domains or function table; PTI communication collection is
+// unavailable in that configuration.
+//
+// Native ITT domains initially have nonzero flags to allow ITT initialization.
+// The adapter caches one oneCCL::API domain and always reuses it. During each
+// client's initialization, it scans native domains before installing callbacks
+// and disables every native domain except the selected oneCCL domain.
+// If no domain is cached, a later oneCCL::API request creates an adapter-owned
+// domain.
+//
+// The adapter retains the associated __itt_global for string handles and
+// their mutex. Each event forwarded to the already initialized core carries
+// its __itt_domain*. The associated __itt_global stays in the adapter.
+//
+// The core maintains its collection state through
+// IttCollector::SetCollectionEnabled(). The adapter separately maintains
+// g_collection_enabled and the cached oneCCL::API domain's flags.
+// For ptiViewEnable(PTI_VIEW_COMMUNICATION) and
+// ptiViewDisable(PTI_VIEW_COMMUNICATION), the interface in pti_view_load.cc:
+//   1. Calls the corresponding core entry point to enable or disable collection.
+//   2. Only if the core returns PTI_SUCCESS, calls SetIttCollectionStateAdapter
+//      with the requested state. This saves the state in g_collection_enabled
+//      and, if a oneCCL domain is cached, updates its flags.
+// A failed core request leaves the adapter's saved state and flags unchanged.
+// The interface performs both calls; the core never calls back into the adapter.
+//
+// The adapter's saved state starts disabled and is retained even when no oneCCL
+// domain is cached. When the adapter first selects a oneCCL::API domain, it sets
+// domain->flags from that state (1 for enabled, 0 for disabled) before publishing
+// the cached pointer. This lets a domain selected after collection was enabled
+// start enabled. Later oneCCL::API domain-create requests return the cached
+// domain without rewriting its flags.
+//
+// Explicit public PTI calls, such as ptiViewSetCallbacks(), may load libpti.so
+// before collection is enabled. ITT activity never initiates loading.
+// The adapter filters events to the selected oneCCL domain, then checks
+// IsSuccessfullyInitialized() without constructing PtiLibHandler. If false,
+// it drops the event without calling Instance(). If true, the core is already
+// loaded and initialized, so Instance() and event forwarding cannot trigger
+// its loading. Domain and string-handle creation never enter the core.
+//
+// Readiness and enablement have different meanings. A ready core can have
+// communication collection disabled. domain->flags remains the ITT macro's
+// on/off switch. The core also checks its atomic collection state because a
+// call may have passed the ITT flag check before collection was disabled.
+//
+// Synchronization and lock order:
+//   - The control mutex in pti_view_load.cc serializes the core enable/disable
+//     operation and the subsequent adapter update. PtiLibHandler initialization
+//     happens before taking this mutex, keeping core loading outside it.
+//   - CclCacheMutex() protects selection of the cached oneCCL::API __itt_domain
+//     and its associated __itt_global, saved collection state, and all PTI flag
+//     writes. Domain selection and collection state updates therefore cannot
+//     miss one another. Atomic pointer publication serves event and string-handle
+//     paths that read the cache without taking this mutex.
+//   - Native scanning takes the client ITT mutex, then CclCacheMutex().
+//     Collection control takes the interface mutex, calls the core without
+//     CclCacheMutex(), then takes CclCacheMutex() for the adapter update.
+//     Never enter the core or acquire a client ITT mutex while holding
+//     CclCacheMutex(); doing so could reverse those orders.
+//
+// ITT macros read the volatile domain->flags before entering the adapter.
+// CclCacheMutex() serializes PTI's writes. A concurrent macro read still races
+// with a write because the macro does not take that mutex.
+//
+// Before enabling or disabling PTI_VIEW_COMMUNICATION, block new ITT calls
+// on the cached oneCCL::API domain and let in-flight calls finish.
+// Resume ITT calls after the enable or disable call returns.
+//
+// During __itt_api_init, the adapter also writes flags while scanning the
+// client's native domains. Synchronize this initialization with other threads
+// that may read those domains' flags through ITT macros. This includes domains
+// whose events PTI will discard: the macro reads flags before PTI can filter
+// the event.
+//
+// Lifetime contract: PTI remains loaded for the process lifetime. Selected
+// native ITT globals, domains, and string handles must also remain valid for
+// that lifetime; the adapter retains pointers without taking ownership.
+// Fallback storage belongs to the adapter and shares PTI's lifetime.
 static std::atomic<__itt_global *> g_itt_global_of_ccl_domain{nullptr};
 static std::atomic<const __itt_domain *> g_ccl_domain_cached{nullptr};
+// Protected by CclCacheMutex(), along with domain selection and flag updates.
+static bool g_collection_enabled = false;
 
 static const char *kNoIttGlobalOfCclDomainString = "No IttGlobalOfCclDomain available";
 static const char *const kCclDomainString = "oneCCL::API";
 
-inline const __itt_domain *GetCacheCclDomainAdapter(const __itt_domain *domain) {
-  const __itt_domain *cached = g_ccl_domain_cached.load(std::memory_order_relaxed);
-  if (cached != nullptr) return cached;
-  if (domain != nullptr && domain->nameA != nullptr &&
-      !std::strcmp(domain->nameA, kCclDomainString)) {
-    const __itt_domain *expected = nullptr;
-    g_ccl_domain_cached.compare_exchange_strong(expected, domain, std::memory_order_relaxed);
-    return domain;
-  }
-  return nullptr;
+static std::mutex &CclCacheMutex() {
+  static std::mutex mutex;
+  return mutex;
 }
+
+// Caller holds CclCacheMutex(). Initialize flags before publishing the domain
+// and its associated __itt_global pointers.
+static void StoreCclGlobalAndDomainIfUnset(__itt_global *g, __itt_domain *domain) {
+  if (g_itt_global_of_ccl_domain.load(std::memory_order_relaxed) == nullptr) {
+    domain->flags = g_collection_enabled ? 1 : 0;
+    g_ccl_domain_cached.store(domain, std::memory_order_release);
+    g_itt_global_of_ccl_domain.store(g, std::memory_order_release);
+  }
+}
+
+// The domain-create callback has no client argument. When no native oneCCL
+// domain is known, own its domain, string handles and mutex in the adapter.
+// This global is storage only; it is never passed to __itt_api_init.
+struct LateCclDomainStorage {
+  __itt_global global{};
+  __itt_domain domain{};
+
+  LateCclDomainStorage() {
+    if (const int result = pthread_mutex_init(&global.mutex, nullptr); result != 0) {
+      SPDLOG_ERROR("Failed to initialize the fallback oneCCL ITT domain mutex (error {})", result);
+      return;
+    }
+    domain.nameA = kCclDomainString;
+    global.domain_list = &domain;
+  }
+};
 
 }  // namespace
 
@@ -80,19 +193,26 @@ const std::string &itt_lib_env::GetPtiIttCollectorPath() {
   return GlobalIttInitializer::configuration_adapter_.pti_module_path_adapter_;
 }
 
-__itt_global *GetIttGlobalOfCclDomainAdapter() {
-  __itt_global *g = g_itt_global_of_ccl_domain.load(std::memory_order_acquire);
-  return g;
+void ITTAPI SetIttCollectionStateAdapter(bool enabled) {
+  // Called by the interface after a successful core view change.
+  // Never enter the core or take a client's ITT mutex here.
+  std::lock_guard<std::mutex> lock(CclCacheMutex());
+  if (g_collection_enabled == enabled) {
+    return;
+  }
+  g_collection_enabled = enabled;
+  auto *domain = const_cast<__itt_domain *>(g_ccl_domain_cached.load(std::memory_order_relaxed));
+  if (domain != nullptr) {
+    domain->flags = enabled ? 1 : 0;
+  }
 }
-
-const __itt_domain *GetIttCclDomainAdapter() { return GetCacheCclDomainAdapter(nullptr); }
 
 // Helper template to forward ITT calls with domain check (only forwards oneCCL::API domain)
 template <typename Func, typename... Args>
 static void ForwardIttCallIfCclDomain(const __itt_domain *domain, Func handler_member_ptr,
                                       Args &&...args) {
   if (domain) {
-    if (GetCacheCclDomainAdapter(domain) == domain) {
+    if (g_ccl_domain_cached.load(std::memory_order_acquire) == domain) {
       if (pti::PtiLibHandler::IsSuccessfullyInitialized()) {
         auto &handler = pti::PtiLibHandler::Instance();
         auto func = handler.*handler_member_ptr;
@@ -106,9 +226,12 @@ static void ForwardIttCallIfCclDomain(const __itt_domain *domain, Func handler_m
           "{}() Adapter Non-standard domain (global unknown): domain_name: {}, "
           "domain ptr: {} - Apply domain->flags = 0 ",
           __FUNCTION__, domain->nameA, static_cast<const void *>(domain));
-      // this is a data race - but we better shut down this domain, to avoid overhead
-      auto *mutable_domain = const_cast<__itt_domain *>(domain);
-      mutable_domain->flags = 0;
+      // Serialize PTI's flag writers. ITT macro reads remain unsynchronized.
+      std::lock_guard<std::mutex> lock(CclCacheMutex());
+      if (g_ccl_domain_cached.load(std::memory_order_relaxed) != domain) {
+        auto *mutable_domain = const_cast<__itt_domain *>(domain);
+        mutable_domain->flags = 0;
+      }
     }
   }
 }
@@ -166,6 +289,8 @@ static void ITTAPI itt_metadata_add_adapter(const __itt_domain *domain, __itt_id
 static __itt_string_handle *ITTAPI itt_string_handle_create_adapter(const char *name) {
   SPDLOG_DEBUG("{}() - name: {}", __FUNCTION__, name ? name : "NULL");
 
+  // oneCCL creates oneCCL::API before requesting task or metadata handles.
+  // Until PTI selects that domain, this callback returns nullptr.
   __itt_global *g = g_itt_global_of_ccl_domain.load(std::memory_order_acquire);
   if (g == nullptr || name == nullptr) {
     return nullptr;
@@ -186,6 +311,25 @@ static __itt_string_handle *ITTAPI itt_string_handle_create_adapter(const char *
   return h;
 }
 
+// After ITT initialization, even an existing domain must be returned by the
+// collector. Keep unsupported names disabled without entering the PTI core.
+static __itt_domain *ITTAPI itt_domain_create_adapter(const char *name) {
+  if (name == nullptr) {
+    return nullptr;
+  }
+  if (std::strcmp(name, kCclDomainString) != 0) {
+    static __itt_domain disabled_domain{};
+    return &disabled_domain;
+  }
+
+  static LateCclDomainStorage storage;
+  std::lock_guard<std::mutex> lock(CclCacheMutex());
+  if (storage.global.domain_list != nullptr) {
+    StoreCclGlobalAndDomainIfUnset(&storage.global, storage.global.domain_list);
+  }
+  return const_cast<__itt_domain *>(g_ccl_domain_cached.load(std::memory_order_relaxed));
+}
+
 static void FillFuncPtrPerLib(__itt_global *p) {
   SPDLOG_TRACE("{}() Adapter:", __FUNCTION__);
   __itt_api_info *api_list = static_cast<__itt_api_info *>(p->api_list_ptr);
@@ -195,6 +339,7 @@ static void FillFuncPtrPerLib(__itt_global *p) {
       {"__itt_task_begin", reinterpret_cast<void *>(&itt_task_begin_adapter)},
       {"__itt_task_end", reinterpret_cast<void *>(&itt_task_end_adapter)},
       {"__itt_string_handle_create", reinterpret_cast<void *>(&itt_string_handle_create_adapter)},
+      {"__itt_domain_create", reinterpret_cast<void *>(&itt_domain_create_adapter)},
       {"__itt_metadata_add", reinterpret_cast<void *>(&itt_metadata_add_adapter)}};
 
   for (int i = 0; api_list[i].name != NULL; i++) {
@@ -219,73 +364,28 @@ static void FillFuncPtrPerLib(__itt_global *p) {
 }
 
 //
-// Design note: how to capture the correct __itt_global for oneCCL::API.
+// Each independently linked ITT client owns a __itt_global. Retain its native
+// oneCCL domain and owning mutex when present. Otherwise domain_create will
+// supply adapter-owned storage on the first actual oneCCL domain request.
+// Only the cached oneCCL domain follows communication collection state.
+// The adapter owns all flag updates; the core never receives the owning global.
 //
-// Every library that links ittnotify statically owns its own __itt_global.
-// We need the one belonging to libccl.so because its mutex is the correct
-// lock to use when toggling domain->flags, which is the switch that
-// enables and disables oneCCL ITT calls issued for that domain.
-//
-// Key invariant PTI relies on: ITT provider in shared library
-// creates all its domains before any other itt call issued, and the domains are present in
-// its __itt_global when __itt_api_init is called.
-// For oneCCL this should be always true:
-// "oneCCL::API" is ALWAYS present in p_ccl->domain_list
-// when __itt_api_init(p_ccl) is called oneCCL ITT initialization code.
-// The domain variable in oneCCL sched_timer.cpp (as of June 20'2026)
-// is a namespace-scope static, guaranteed by the C++ standard
-// to be initialized before any external caller can invoke a
-// function in libccl.so. domain_create's init stub does not trigger
-// init_ittlib — it only allocates the node in p_ccl->domain_list.
-// __itt_api_init is only triggered later by the first ITT_STUB call
-// (e.g. task_begin), which can only happen after libccl.so is fully
-// loaded. Therefore the domain node is always present when we walk
-// itt_global_of_ccl->domain_list inside IttGlobalInitAndCclIfPresent.
-//
-// Assuming the key invariant - we do not intercept itt_domain_create.
-//
-// Scenario 1 (simple case): oneCCL is the only ITT library.
-// The only __itt_global is the itt_global of ccl. We find the domain,
-// set g_itt_global_of_ccl_domain to itt_global of ccl.
-//
-// Scenario 2: oneCCL loads last (e.g. p_tbb initializes first).
-// p_tbb's __itt_api_init runs first:
-// no CCL domain found, g_itt_global_of_ccl_domain is not set (remains nullptr),
-// g_ccl_domain_cached is not set (remains nullptr).
-// p_ccl's __itt_api_init runs next:
-// CCL domain found, g_ccl_domain_cached CAS succeeds, g_itt_global_of_ccl_domain CAS succeeds also
-//
-// Scenario 3: oneCCL loads first (e.g. p_ccl initializes before p_tbb).
-// p_ccl's __itt_api_init runs first: CCL domain found, g_ccl_domain_cached
-// and g_itt_global both set to p_ccl. p_tbb's __itt_api_init runs later:
-// we check that there is no oneCCL domain and
-// do not attempt to overwrite g_itt_global_of_ccl_domain, and g_ccl_domain_cached
-// as it is already set to p_ccl.
-// The non-CCL domains in p_tbb get their flags zeroed out,
-// as they are not relevant for our collector
-//
-// Scenario 4: Some libraries might not follow the key invariant
-// (which assumes that all domains are present at __itt_api_init )
-// Then we might get such domains tasks and other calls (as domain->flags is non-zero).
-// In this case we make a data race and apply domain->flags = 0 to non-CCL domains,
-// which is not ideal, but should not cause correctness issues,
-// It helps avoid the overhead of the ITT calls issuing and processing.
-//
-static void ZeroAllDomainsFlagsAndStoreCclGlobalAndDomainIfSeeThem(__itt_global *p) {
+static void InitializeDomainsAndCacheCclDomain(__itt_global *p) {
   [[maybe_unused]] int count = 0;
-
   __itt_mutex_lock(&(p->mutex));
-
-  for (__itt_domain *h = p->domain_list; h != nullptr; h = h->next) {
-    h->flags = 0;
-    if (h->nameA != nullptr && !std::strcmp(h->nameA, kCclDomainString)) {
-      const __itt_domain *expected = nullptr;
-      g_ccl_domain_cached.compare_exchange_strong(expected, h, std::memory_order_relaxed);
-      __itt_global *expected_global = nullptr;
-      g_itt_global_of_ccl_domain.compare_exchange_strong(expected_global, p,
-                                                         std::memory_order_release);
+  {
+    // Lock order is client ITT mutex, then cache mutex. State updates
+    // take only the cache mutex, so they cannot invert this order.
+    std::lock_guard<std::mutex> lock(CclCacheMutex());
+    for (__itt_domain *h = p->domain_list; h != nullptr; h = h->next) {
+      if (h->nameA != nullptr && !std::strcmp(h->nameA, kCclDomainString)) {
+        StoreCclGlobalAndDomainIfUnset(p, h);
+      }
+      h->flags = (h == g_ccl_domain_cached.load(std::memory_order_relaxed) && g_collection_enabled)
+                     ? 1
+                     : 0;
+      count++;
     }
-    count++;
   }
   __itt_mutex_unlock(&(p->mutex));
   SPDLOG_DEBUG("{}() processed {} domains", __FUNCTION__, count);
@@ -314,30 +414,8 @@ ITT_EXTERN_C void ITTAPI __itt_api_init(__itt_global *p,
       break;
   }
 
+  // Cache native domains before publishing the domain-create callback to
+  // other threads, so they cannot select fallback storage ahead of this scan.
+  InitializeDomainsAndCacheCclDomain(p);
   FillFuncPtrPerLib(p);
-  ZeroAllDomainsFlagsAndStoreCclGlobalAndDomainIfSeeThem(p);
-
-  if (pti::PtiLibHandler::IsSuccessfullyInitialized()) {
-    SPDLOG_DEBUG("{}() PTI_LIB is successfully initialized, setting CCL Global {} and Domain {}",
-                 __FUNCTION__,
-                 static_cast<void *>(g_itt_global_of_ccl_domain.load(std::memory_order_acquire)),
-                 static_cast<const void *>(g_ccl_domain_cached.load(std::memory_order_acquire)));
-    auto &handler = pti::PtiLibHandler::Instance();
-
-    if (handler.IttCollectorSetCclGlobalAndDomain_ != nullptr) {
-      handler.IttCollectorSetCclGlobalAndDomain_(
-          g_itt_global_of_ccl_domain.load(std::memory_order_acquire),
-          g_ccl_domain_cached.load(std::memory_order_acquire));
-    } else {
-      SPDLOG_WARN(
-          "{}() IttCollectorSetCclGlobalAndDomain_ is NULL"
-          ", cannot set CCL global and domain in collector",
-          __FUNCTION__);
-    }
-  } else {
-    SPDLOG_DEBUG(
-        "{}() PTI_LIB is NOT initialized"
-        ", skipping setting CCL Global and Domain in collector",
-        __FUNCTION__);
-  }
 }

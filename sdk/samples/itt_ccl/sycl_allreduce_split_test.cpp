@@ -122,7 +122,7 @@ int main() {
   int provided;
   constexpr int kCount = 8 * 1024 * 1024;
   constexpr int kIterations = 16;
-  constexpr int kSkipReturnCode = 77;
+  constexpr int kSkipReturnCode = PTI_CCL_TEST_SKIP_RETURN_CODE;
 
   onecclComm_t comm;
   onecclComm_t comm_split;

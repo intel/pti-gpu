@@ -39,7 +39,12 @@ if(HAVE_SYCL)
   add_test(
     NAME IttTest.IttSetupDoesNotLoadCoreBeforeEnable
     COMMAND itt_initialization_test)
-  set_tests_properties(IttTest.IttSetupDoesNotLoadCoreBeforeEnable PROPERTIES
+  add_test(
+    NAME IttTest.LateCclDomainDoesNotLoadCoreBeforeEnable
+    COMMAND itt_initialization_test --late-ccl)
+  set_tests_properties(
+    IttTest.IttSetupDoesNotLoadCoreBeforeEnable
+    IttTest.LateCclDomainDoesNotLoadCoreBeforeEnable PROPERTIES
     TIMEOUT 60
     ENVIRONMENT "INTEL_LIBITTNOTIFY64=$<TARGET_FILE:Pti::pti_view>"
     LABELS "unit;itt")
@@ -76,6 +81,11 @@ if(HAVE_SYCL)
         ENVIRONMENT "INTEL_LIBITTNOTIFY64=$<TARGET_FILE:Pti::pti_view>"
         LABELS "unit"
         LABELS "itt")
+
+  add_test(NAME itt_test_suite_standalone COMMAND itt_test_suite)
+  set_tests_properties(itt_test_suite_standalone PROPERTIES
+    ENVIRONMENT "INTEL_LIBITTNOTIFY64=$<TARGET_FILE:Pti::pti_view>"
+    LABELS "unit;itt")
 
   #
   # Validates the self-registration path (GlobalIttInitializer sets
@@ -281,6 +291,8 @@ if(HAVE_SYCL)
         endif()
 
         add_executable(test_multiple_split_2 test_multiple_split_2.cpp)
+        target_compile_definitions(test_multiple_split_2 PRIVATE
+          PTI_CCL_TEST_SKIP_RETURN_CODE=${PTI_CCL_TEST_SKIP_RETURN_CODE})
         target_compile_options(test_multiple_split_2 PRIVATE -fsycl)
         # oneCCL's public headers use anonymous structs inside unions.
         target_compile_options(test_multiple_split_2 PRIVATE
@@ -355,7 +367,6 @@ if(HAVE_SYCL)
         SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
         TIMEOUT 180
         PROCESSORS 2
-        SKIP_RETURN_CODE 77
         LABELS "functional;ccl;itt")
     endif()
   endif()
@@ -375,7 +386,6 @@ if(HAVE_SYCL)
         SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
         TIMEOUT 180
         PROCESSORS 2
-        SKIP_RETURN_CODE 77
         LABELS "functional;ccl;itt")
     endif()
   endif()
@@ -413,7 +423,7 @@ if(HAVE_SYCL)
       set_tests_properties(test_multiple_split_2 PROPERTIES
         TIMEOUT 180
         PROCESSORS 8
-        SKIP_RETURN_CODE 77
+        SKIP_RETURN_CODE "${PTI_CCL_TEST_SKIP_RETURN_CODE}"
         LABELS "functional;ccl;itt")
     endif()
   endif()

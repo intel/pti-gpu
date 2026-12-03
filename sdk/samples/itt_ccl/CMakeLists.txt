@@ -34,6 +34,11 @@ endif()
 
 find_package(MPI)
 
+# Keep this value in sync with the CTest default in test/itt/CMakeLists.txt.
+if (NOT DEFINED PTI_CCL_TEST_SKIP_RETURN_CODE)
+  set(PTI_CCL_TEST_SKIP_RETURN_CODE 77)
+endif()
+
 if (NOT MPI_FOUND)
   message(WARNING "${PROJECT_NAME} requires MPI to be installed.")
   return()
@@ -98,6 +103,8 @@ if (PTI_BUILD_SYCL_ALLREDUCE_SPLIT_TEST)
 
       if (PTI_BUILD_SYCL_ALLREDUCE_SPLIT_TEST)
         add_executable(sycl_allreduce_split_test sycl_allreduce_split_test.cpp)
+        target_compile_definitions(sycl_allreduce_split_test PRIVATE
+          PTI_CCL_TEST_SKIP_RETURN_CODE=${PTI_CCL_TEST_SKIP_RETURN_CODE})
         target_compile_options(sycl_allreduce_split_test PRIVATE -fsycl)
         target_link_options(sycl_allreduce_split_test PRIVATE -fsycl)
         target_include_directories(sycl_allreduce_split_test PRIVATE
@@ -137,9 +144,6 @@ if (EXISTS "${oneCCL_LIBRARY_DIR}/libccl.so.1")
 endif()
 
 option(PTI_BUILD_SYCL_ALLREDUCE_USM_TEST "Build sycl_allreduce_usm_test sample" ON)
-
-# Keep this value in sync with the CTest default in test/itt/CMakeLists.txt.
-set(PTI_CCL_TEST_SKIP_RETURN_CODE 77)
 
 if (PTI_BUILD_SYCL_ALLREDUCE_USM_TEST AND NOT os_id STREQUAL "rocky")
   add_executable(sycl_allreduce_usm_test sycl_allreduce_usm_test.cpp)

@@ -37,7 +37,6 @@
 #include <ittnotify.h>
 #include <ittnotify_config.h>
 
-#include "itt/itt_adapter.h"
 #include "itt/itt_lib_env.h"
 
 #endif  // PTI_CCL_ITT_COMPILE
@@ -302,7 +301,6 @@ class PtiLibHandler {
 #if defined(PTI_CCL_ITT_COMPILE)
   using IttCollectorSetConfigurationFn = void(ITTAPI*)(itt_lib_env::IttCollectorConfig, const char*,
                                                        const char*);
-  using IttCollectorSetCclGlobalAndDomainFn = void(ITTAPI*)(__itt_global*, const __itt_domain*);
 #endif  // PTI_CCL_ITT_COMPILE
 
  public:
@@ -407,12 +405,11 @@ class PtiLibHandler {
   decltype(&ptiPcSamplingDisable) ptiPcSamplingDisable_ = nullptr;                  // NOLINT
 
 #if defined(PTI_CCL_ITT_COMPILE)
-  IttCollectorSetConfigurationFn IttCollectorSetConfiguration_ = nullptr;            // NOLINT
-  IttCollectorSetCclGlobalAndDomainFn IttCollectorSetCclGlobalAndDomain_ = nullptr;  // NOLINT
-  decltype(&__itt_task_begin) itt_task_begin_ = nullptr;                             // NOLINT
-  decltype(&__itt_task_end) itt_task_end_ = nullptr;                                 // NOLINT
-  decltype(&__itt_metadata_add) itt_metadata_add_ = nullptr;                         // NOLINT
-#endif  // PTI_CCL_ITT_COMPILE
+  IttCollectorSetConfigurationFn IttCollectorSetConfiguration_ = nullptr;  // NOLINT
+  decltype(&__itt_task_begin) itt_task_begin_ = nullptr;                   // NOLINT
+  decltype(&__itt_task_end) itt_task_end_ = nullptr;                       // NOLINT
+  decltype(&__itt_metadata_add) itt_metadata_add_ = nullptr;               // NOLINT
+#endif                                                                     // PTI_CCL_ITT_COMPILE
 
   // Forward to implementation in core library
   decltype(&xptiQuerySubscriberStreamDetailLevel) xptiQuerySubscriberStreamDetailLevel_ =  // NOLINT
@@ -543,24 +540,6 @@ class PtiLibHandler {
                                     itt_lib_env::GetPtiIttCollectorPath().c_str());
     } else {
       SPDLOG_WARN("IttCollectorSetConfiguration is not available in the loaded library.");
-    }
-
-    IttCollectorSetCclGlobalAndDomain_ =
-        pti_view_lib_->GetSymbol<IttCollectorSetCclGlobalAndDomainFn>(
-            "IttCollectorSetCclGlobalAndDomain");
-
-    SPDLOG_DEBUG("{}() IttCollectorSetCclGlobalAndDomain_: {}", __FUNCTION__,
-                 IttCollectorSetCclGlobalAndDomain_ != nullptr ? "available" : "not available");
-    // Pass any oneCCL ITT global and domain already cached by the adapter.
-    // These pointers may be null if oneCCL has not initialized ITT yet.
-    // After this handler is initialized, __itt_api_init forwards any cached
-    // oneCCL pointers to the collector.
-    if (IttCollectorSetCclGlobalAndDomain_ != nullptr) {
-      auto* g = GetIttGlobalOfCclDomainAdapter();
-      auto* domain = GetIttCclDomainAdapter();
-      SPDLOG_DEBUG("{}() IttGlobalCollector: {}, CCL domain: {}", __FUNCTION__,
-                   static_cast<void*>(g), static_cast<const void*>(domain));
-      IttCollectorSetCclGlobalAndDomain_(g, domain);
     }
 
 #undef PTI_VIEW_GET_ITT_SYMBOL

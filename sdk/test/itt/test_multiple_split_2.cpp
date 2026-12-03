@@ -158,7 +158,7 @@ int main() {
                       << "minimum found: " << gpu_count << '\n';
         }
         MPI_Finalize();
-        return 77;
+        return PTI_CCL_TEST_SKIP_RETURN_CODE;
     }
 
 #if defined(USE_PTI_VIEW)
@@ -172,7 +172,7 @@ int main() {
                          "require PTI 1.3 or later on every rank.\n";
         }
         MPI_Finalize();
-        return 77;
+        return PTI_CCL_TEST_SKIP_RETURN_CODE;
     }
     CheckPti(ptiViewSetCallbacks(ProvideBuffer, ParseBuffer), "ptiViewSetCallbacks", rank);
     CheckPti(ptiViewEnable(PTI_VIEW_COMMUNICATION), "ptiViewEnable", rank);

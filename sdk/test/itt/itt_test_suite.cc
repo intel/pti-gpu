@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <sycl/sycl.hpp>
@@ -259,6 +260,69 @@ class IttTest : public ::testing::Test {
 
 TEST_F(IttTest, Task_Handlecreate_Begin_End) {
   RunPtiCollectorScenario("Task_Handlecreate_Begin_End");
+}
+
+// A task in another domain initializes this ITT client before the oneCCL domain
+// exists; oneCCL's later __itt_domain_create then goes through the collector.
+// Without a collector-side domain_create ITT hands out a static dummy domain
+// and nothing is ever traced.
+TEST_F(IttTest, CclDomainCreatedAfterIttInit) {
+  auto other_domain = __itt_domain_create("someOtherComponent::API");
+  auto other_task = __itt_string_handle_create("OtherComponentTask");
+  __itt_task_begin(other_domain, __itt_null, __itt_null, other_task);
+  __itt_task_end(other_domain);
+
+  RunPtiCollectorScenario("TaskAfterLateCclDomainCreate");
+}
+
+TEST_F(IttTest, LateCclDomainPreservesFlagsAcrossEnableDisable) {
+  auto other_domain = __itt_domain_create("someOtherComponent::API");
+  auto other_task = __itt_string_handle_create("OtherComponentTask");
+  __itt_task_begin(other_domain, __itt_null, __itt_null, other_task);
+  __itt_task_end(other_domain);
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  ASSERT_NE(domain, nullptr);
+  ASSERT_STREQ(domain->nameA, kCclDomain.data());
+  EXPECT_EQ(domain->flags, 0);
+  auto task = __itt_string_handle_create("LateCclTask");
+  ASSERT_NE(task, nullptr);
+
+  std::vector<pti_view_record_comms> records;
+  comms_vector_ = &records;
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+
+  PtiProlog();
+  EXPECT_NE(domain->flags, 0);
+  auto late_other = __itt_domain_create("anotherComponent::API");
+  ASSERT_NE(late_other, nullptr);
+  EXPECT_EQ(late_other->flags, 0);
+  EXPECT_EQ(__itt_domain_create(nullptr), nullptr);
+  __itt_task_begin(late_other, __itt_null, __itt_null, task);
+  __itt_task_end(late_other);
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+  PtiEpilog();
+
+  EXPECT_EQ(domain->flags, 0);
+  EXPECT_EQ(__itt_domain_create(kCclDomain.data()), domain);
+  EXPECT_EQ(domain->flags, 0);
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+  ASSERT_EQ(records.size(), 1U);
+
+  PtiProlog();
+  EXPECT_NE(domain->flags, 0);
+  EXPECT_EQ(__itt_domain_create(kCclDomain.data()), domain);
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+  PtiEpilog();
+  EXPECT_EQ(domain->flags, 0);
+  ASSERT_EQ(records.size(), 2U);
+  for (const auto &record : records) {
+    EXPECT_STREQ(record._name, "LateCclTask");
+  }
 }
 
 // CTest configures INTEL_LIBITTNOTIFY64 before PTI initialization; otherwise
@@ -1209,4 +1273,328 @@ TEST_F(IttTest, PidTid_Consistency_ThreadLocal) {
   // Validate against system calls
   ASSERT_EQ(expected_pid, utils::GetPid()) << "Cached PID doesn't match current PID";
   ASSERT_EQ(expected_tid, utils::GetTid()) << "Cached TID doesn't match current TID";
+}
+
+// ----------------------------------------------------------------------------
+// Stress-test concurrency in oneCCL (ITT) tracing: wrong call order, nesting
+// under load, and enable/disable while other threads trace.
+// ----------------------------------------------------------------------------
+namespace {
+void AddU64(const __itt_domain *domain, __itt_string_handle *key, uint64_t value) {
+  __itt_metadata_add(domain, __itt_null, key, __itt_metadata_u64, 1, &value);
+}
+
+// One value that tells the thread, the iteration and the nesting level of a task
+constexpr uint64_t EncodeTask(uint64_t thread_index, uint64_t iteration, uint64_t level) {
+  return (thread_index << 40) | (iteration << 8) | level;
+}
+}  // namespace
+
+// Metadata or a task end with no open task must not change the next record.
+TEST_F(IttTest, MetadataAndEndOutsideTaskIgnored) {
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto task = __itt_string_handle_create("allreduce");
+  auto comm_key = __itt_string_handle_create("comm_id");
+  auto seq_key = __itt_string_handle_create("seq_id");
+
+  AddU64(domain, comm_key, 0xdead);  // no open task
+  __itt_task_end(domain);            // no open task
+  __itt_task_begin(domain, __itt_null, __itt_null, task);
+  __itt_task_end(domain);
+  AddU64(domain, seq_key, 0xbeef);  // after the end
+  __itt_task_end(domain);           // a second end
+
+  PtiEpilog();
+
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0]._communicator_id, 0U);
+  EXPECT_EQ(records[0]._sequence_number, 0U);
+  EXPECT_EQ(records[0]._rank, UINT64_MAX);
+}
+
+// A worker task opened before disable must produce no record after re-enable.
+// The worker discards its stale stack on its next ITT event.
+TEST_F(IttTest, WorkerTaskOpenAcrossDisableEnableNotReported) {
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto stale_task = __itt_string_handle_create("stale_task");
+  std::atomic<int> step{0};
+
+  std::thread worker([&]() {
+    __itt_task_begin(domain, __itt_null, __itt_null, stale_task);  // open while enabled
+    step = 1;
+    while (step.load() != 2) {
+      std::this_thread::yield();
+    }
+    __itt_task_end(domain);  // after disable + enable on the main thread
+  });
+
+  while (step.load() != 1) {
+    std::this_thread::yield();
+  }
+  const auto disable_result = ptiViewDisable(PTI_VIEW_COMMUNICATION);
+  const auto reenable_result = ptiViewEnable(PTI_VIEW_COMMUNICATION);
+
+  // Release and join the worker before checking either toggle result.
+  step = 2;
+  worker.join();
+
+  PtiEpilog();
+
+  ASSERT_PTI_SUCCESS(disable_result);
+  ASSERT_PTI_SUCCESS(reenable_result);
+  EXPECT_THAT(records, ::testing::IsEmpty());
+}
+
+// Many threads, nested tasks, metadata before and after the inner task: each record must
+// carry only the metadata of its own task. Small PTI buffers (1000 bytes) add buffer churn.
+TEST_F(IttTest, MultiThreadedNestedMetadataIsolated) {
+  constexpr int kThreads = 8;
+  constexpr int kIterations = 200;
+  std::vector<pti_view_record_comms_v2> records;
+  records.reserve(2 * kThreads * kIterations);
+  comms_v2_vector_ = &records;
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto outer_task = __itt_string_handle_create("outer");
+  auto inner_task = __itt_string_handle_create("inner");
+  auto comm_key = __itt_string_handle_create("comm_id");
+  auto parent_key = __itt_string_handle_create("parent_comm_id");
+  auto rank_key = __itt_string_handle_create("rank");
+  auto seq_key = __itt_string_handle_create("seq_id");
+  auto send_key = __itt_string_handle_create("send_size");
+  auto recv_key = __itt_string_handle_create("recv_size");
+
+  std::vector<uint32_t> tids(kThreads);
+  std::atomic<int> ready{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t]() {
+      tids[t] = utils::GetTid();
+      ++ready;
+      while (ready.load() != kThreads) {
+        std::this_thread::yield();
+      }
+      for (uint64_t i = 0; i < kIterations; ++i) {
+        const uint64_t outer = EncodeTask(t, i, 0);
+        const uint64_t inner = EncodeTask(t, i, 1);
+        __itt_task_begin(domain, __itt_null, __itt_null, outer_task);
+        AddU64(domain, comm_key, outer);
+        AddU64(domain, rank_key, static_cast<uint64_t>(t));
+        __itt_task_begin(domain, __itt_null, __itt_null, inner_task);
+        AddU64(domain, comm_key, inner);
+        AddU64(domain, parent_key, outer);
+        AddU64(domain, seq_key, inner);
+        AddU64(domain, send_key, inner);
+        __itt_task_end(domain);
+        // after the inner task: these must go to the outer task
+        AddU64(domain, seq_key, outer);
+        AddU64(domain, recv_key, outer);
+        __itt_task_end(domain);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  PtiEpilog();
+
+  ASSERT_EQ(records.size(), static_cast<size_t>(2 * kThreads * kIterations));
+  std::set<uint64_t> seen;
+  for (const auto &record : records) {
+    const uint64_t id = record._communicator_id;
+    const auto t = static_cast<int>(id >> 40);
+    const bool is_inner = (id & 0xff) == 1;
+    ASSERT_LT(t, kThreads) << "bad comm_id " << id;
+    EXPECT_TRUE(seen.insert(id).second) << "comm_id " << id << " reported twice";
+    EXPECT_EQ(record._thread_id, tids[t]) << "record of thread " << t << " on another thread";
+    EXPECT_STREQ(record._name, is_inner ? "inner" : "outer");
+    EXPECT_GE(record._end_timestamp, record._start_timestamp);
+    EXPECT_EQ(record._sequence_number, id) << "seq_id of another task";
+    if (is_inner) {
+      EXPECT_EQ(record._parent_communicator_id, id - 1);
+      EXPECT_EQ(record._send_size, id);
+      EXPECT_EQ(record._recv_size, 0U) << "outer metadata leaked into the inner task";
+      EXPECT_EQ(record._rank, UINT64_MAX) << "outer rank leaked into the inner task";
+    } else {
+      EXPECT_EQ(record._parent_communicator_id, 0U);
+      EXPECT_EQ(record._recv_size, id);
+      EXPECT_EQ(record._send_size, 0U) << "inner metadata leaked into the outer task";
+      EXPECT_EQ(record._rank, static_cast<uint64_t>(t));
+    }
+  }
+}
+
+// ptiViewDisable / ptiViewEnable on the main thread while workers trace: no crash, and each
+// record must be one complete task of one thread (its comm_id and seq_id are equal).
+TEST_F(IttTest, EnableDisableWhileThreadsTrace) {
+  constexpr int kThreads = 4;
+  constexpr int kToggles = 50;
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  PtiProlog();
+
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto task = __itt_string_handle_create("allreduce");
+  auto comm_key = __itt_string_handle_create("comm_id");
+  auto seq_key = __itt_string_handle_create("seq_id");
+  // View changes take the lock exclusively. Workers lock one ITT call at a time
+  // so they can trace concurrently and tasks can span a view change.
+  std::shared_mutex itt_call_mutex;
+  auto call_itt = [&](auto &&call) {
+    std::shared_lock lock(itt_call_mutex);
+    call();
+  };
+
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t]() {
+      for (uint64_t i = 0; !stop.load(); ++i) {
+        const uint64_t value = EncodeTask(t + 1, i, 0);  // Reserve zero for missing metadata.
+        call_itt([&] { __itt_task_begin(domain, __itt_null, __itt_null, task); });
+        call_itt([&] { AddU64(domain, comm_key, value); });
+        call_itt([&] { AddU64(domain, seq_key, value); });
+        call_itt([&] { __itt_task_end(domain); });
+      }
+    });
+  }
+  auto disable_result = pti_result::PTI_SUCCESS;
+  auto reenable_result = pti_result::PTI_SUCCESS;
+  for (int i = 0; i < kToggles; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    {
+      std::lock_guard lock(itt_call_mutex);
+      disable_result = ptiViewDisable(PTI_VIEW_COMMUNICATION);
+    }
+    if (disable_result != pti_result::PTI_SUCCESS) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    {
+      std::lock_guard lock(itt_call_mutex);
+      reenable_result = ptiViewEnable(PTI_VIEW_COMMUNICATION);
+    }
+    if (reenable_result != pti_result::PTI_SUCCESS) {
+      break;
+    }
+  }
+  stop = true;
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  PtiEpilog();
+
+  ASSERT_PTI_SUCCESS(disable_result);
+  ASSERT_PTI_SUCCESS(reenable_result);
+  EXPECT_GT(records.size(), 0U);
+  size_t missing_part = 0;  // comm_id or seq_id was left at zero.
+  size_t other_task = 0;    // both set, but from 2 different tasks
+  for (const auto &record : records) {
+    EXPECT_GE(record._end_timestamp, record._start_timestamp);
+    if (record._communicator_id == 0 || record._sequence_number == 0) {
+      ++missing_part;
+    } else if (record._communicator_id != record._sequence_number) {
+      ++other_task;
+    }
+  }
+  EXPECT_EQ(missing_part, 0U) << missing_part << " of " << records.size()
+                              << " records miss a part of their metadata";
+  EXPECT_EQ(other_task, 0U) << other_task << " of " << records.size()
+                            << " records mix the metadata of 2 tasks";
+}
+
+TEST_F(IttTest, ConcurrentCommunicationViewChanges) {
+  constexpr int kRounds = 100;
+  auto *domain = __itt_domain_create(kCclDomain.data());
+  ASSERT_NE(domain, nullptr);
+  auto *task = __itt_string_handle_create("concurrent_view_probe");
+  ASSERT_NE(task, nullptr);
+  ASSERT_NE(__itt_task_begin_ptr, nullptr);
+  ASSERT_NE(__itt_task_end_ptr, nullptr);
+
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  ASSERT_NO_FATAL_FAILURE(PtiProlog());
+
+  auto probe_record_count = [&] {
+    records.clear();
+    // Bypass the ITT macros so the probe reaches the core even if the flag is zero.
+    __itt_task_begin_ptr(domain, __itt_null, __itt_null, task);
+    __itt_task_end_ptr(domain);
+    EXPECT_EQ(ptiFlushAllViews(), PTI_SUCCESS);
+    return records.size();
+  };
+
+  EXPECT_EQ(probe_record_count(), 1U);
+
+  for (int round = 0; round < kRounds; ++round) {
+    SCOPED_TRACE(round);
+    std::atomic<int> ready{0};
+    auto wait_for_peer = [&] {
+      ++ready;
+      while (ready.load() != 2) {
+        std::this_thread::yield();
+      }
+    };
+
+    auto enable_result = PTI_ERROR_INTERNAL;
+    std::thread enabler([&] {
+      wait_for_peer();
+      enable_result = ptiViewEnable(PTI_VIEW_COMMUNICATION);
+    });
+    wait_for_peer();
+    const auto disable_result = ptiViewDisable(PTI_VIEW_COMMUNICATION);
+    enabler.join();
+
+    EXPECT_EQ(enable_result, PTI_SUCCESS);
+    EXPECT_EQ(disable_result, PTI_SUCCESS);
+    const auto expected_records = domain->flags != 0 ? 1U : 0U;
+    EXPECT_EQ(probe_record_count(), expected_records);
+  }
+
+  PtiEpilog();
+}
+
+// A second collection session in the same process must report records too.
+// Session 2 variants: only ptiViewEnable again, or also ptiFlushAllViews / ptiViewSetCallbacks.
+TEST_F(IttTest, SecondSessionInOneProcess) {
+  std::vector<pti_view_record_comms_v2> records;
+  comms_v2_vector_ = &records;
+  auto domain = __itt_domain_create(kCclDomain.data());
+  auto task = __itt_string_handle_create("allreduce");
+  auto one_task = [&]() {
+    __itt_task_begin(domain, __itt_null, __itt_null, task);
+    __itt_task_end(domain);
+  };
+
+  PtiProlog();
+  one_task();
+  ASSERT_PTI_SUCCESS(ptiViewDisable(PTI_VIEW_COMMUNICATION));
+  ASSERT_PTI_SUCCESS(ptiViewEnable(PTI_VIEW_COMMUNICATION));  // A: enable again
+  one_task();
+  ASSERT_PTI_SUCCESS(ptiViewDisable(PTI_VIEW_COMMUNICATION));
+  ASSERT_PTI_SUCCESS(ptiFlushAllViews());
+  const size_t after_a = records.size();
+  ASSERT_PTI_SUCCESS(ptiViewEnable(PTI_VIEW_COMMUNICATION));  // B: after a flush
+  one_task();
+  ASSERT_PTI_SUCCESS(ptiViewDisable(PTI_VIEW_COMMUNICATION));
+  ASSERT_PTI_SUCCESS(ptiFlushAllViews());
+  const size_t after_b = records.size();
+  PtiProlog();  // C: ptiViewSetCallbacks again, then enable
+  one_task();
+  PtiEpilog();
+  const size_t after_c = records.size();
+
+  EXPECT_EQ(after_a, 2U) << "enable again (no flush)";
+  EXPECT_EQ(after_b, 3U) << "enable after ptiFlushAllViews";
+  EXPECT_EQ(after_c, 4U) << "ptiViewSetCallbacks + enable again";
 }

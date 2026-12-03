@@ -82,31 +82,18 @@ class IttCollector {
 
   void EnableTrace() {
     SPDLOG_DEBUG("{}(): TID: {}", PTI_FUNCTION_NAME, utils::GetTid());
-
-    // Clear any stale stack state for clean start
-    if (!task_desc_.empty()) {
-      SPDLOG_DEBUG("Clearing {} stale tasks on EnableTrace", task_desc_.size());
-      std::stack<ThreadTaskDescriptor> empty_stack;
-      task_desc_.swap(empty_stack);
-    }
-
-    EnableCollection();
+    ClearTaskStack();
+    SetCollectionEnabled(true);
   }
+
   void DisableTrace() {
     SPDLOG_DEBUG("{}(): TID: {}", PTI_FUNCTION_NAME, utils::GetTid());
-
-    DisableCollection();
-
-    if (!task_desc_.empty()) {
-      SPDLOG_DEBUG("Purging {} incomplete tasks from thread-local stack", task_desc_.size());
-      std::stack<ThreadTaskDescriptor> empty_stack;
-      task_desc_.swap(empty_stack);
-    }
+    SetCollectionEnabled(false);
+    ClearTaskStack();
   }
 
-  bool IsCollectionEnabled() const {
-    return collection_state_.load(std::memory_order_acquire) == CollectionState::kEnabled;
-  }
+  // Refreshes the calling thread's stack and returns whether collection is enabled.
+  bool PrepareTaskStack() const;
 
   void SetCallback(const OnIttLoggingCallback callback) {
     record_dispatcher_.store(callback, std::memory_order_relaxed);
@@ -147,11 +134,10 @@ class IttCollector {
   mutable std::mutex initialization_mutex_;
 
  private:  // Implementation
-  enum class CollectionState : int { kDisabled = 0, kEnabled = 1 };
+  static void ClearTaskStack();
+  void SetCollectionEnabled(bool enabled);
 
-  void EnableCollection();
-  void DisableCollection();
-
+  inline static thread_local uint64_t task_stack_generation_ = 0;
   inline static thread_local CommunicationRecord itt_runtime_rec_;
   explicit IttCollector(OnIttLoggingCallback callback) : record_dispatcher_(callback) {}
 
@@ -163,7 +149,8 @@ class IttCollector {
   std::string pti_module_path_;
 
   std::atomic<OnIttLoggingCallback> record_dispatcher_ = nullptr;
-  std::atomic<CollectionState> collection_state_{CollectionState::kDisabled};
+  // Advances on each state transition. Odd generations are enabled, even disabled.
+  std::atomic<uint64_t> collection_generation_{0};
 };
 
 #endif  // ITT_ITT_COLLECTOR_H_
