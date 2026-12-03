@@ -194,6 +194,8 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     // No callback can run before the first Configure, so slots are built without device locks.
     InitDeviceSlots(scope_collection_handle, enumerated_devices);
     auto device_locks = LockAllDevices(scope_collection_handle);
+    // First, so a throw below leaves the handle unconfigured rather than half reset.
+    scope_collection_handle->is_configured_ = false;
 
     // Slots are fixed at the first Configure; a device without one cannot be profiled.
     std::unordered_set<pti_device_handle_t> available_device_handles;
@@ -214,7 +216,6 @@ pti_result ptiMetricsScopeConfigure(pti_scope_collection_handle_t scope_collecti
     scope_collection_handle->requested_metric_names_.clear();
     scope_collection_handle->requested_metric_units_.clear();
     scope_collection_handle->requested_value_types_.clear();
-    scope_collection_handle->is_configured_ = false;
 
     if (scope_collection_handle->buffer_manager_) {
       scope_collection_handle->buffer_manager_->WarnIfUncalculated();
@@ -679,11 +680,11 @@ pti_result ptiMetricsScopeGetCollectionBuffersCount(
       return PTI_ERROR_BAD_ARGUMENT;
     }
 
+    std::lock_guard<std::mutex> lock(scope_collection_handle->handle_mutex_);
+
     if (scope_collection_handle->is_collection_active_) {
       return PTI_ERROR_METRICS_SCOPE_COLLECTION_NOT_STOPPED;
     }
-
-    std::lock_guard<std::mutex> lock(scope_collection_handle->handle_mutex_);
 
     if (!scope_collection_handle->buffer_manager_) {
       *buffer_count = 0;
@@ -928,10 +929,6 @@ static pti_result CalculateMetricsImpl(pti_scope_collection_handle_t scope_colle
     // metrics_buffer is checked once the buffer is known to hold records: for an empty buffer
     // Query reports 0 bytes, so a client following it passes no metrics buffer
     if (!collection_buffer || !records_count) {
-      return PTI_ERROR_BAD_ARGUMENT;
-    }
-
-    if (!scope_collection_handle->buffer_manager_) {
       return PTI_ERROR_BAD_ARGUMENT;
     }
 

@@ -968,7 +968,7 @@ inline std::unique_ptr<KernelMetricData> ReadKernelMetricData(
   std::vector<uint8_t> raw_data;
   if (!GetRawMetricData(query, raw_data, kernel_name, profiler->MutableCachedRawDataSize())) {
     SPDLOG_DEBUG(
-        "CollectQueryDataForKernel: INTERNAL ERROR:"
+        "ReadKernelMetricData: INTERNAL ERROR:"
         " Failed to get raw metric data for kernel ID: {}",
         kernel_id);
     return nullptr;
@@ -978,7 +978,7 @@ inline std::unique_ptr<KernelMetricData> ReadKernelMetricData(
                                             kernel_name, raw_data.data(), raw_data.size(), queue);
   if (!kernel_data) {
     SPDLOG_DEBUG(
-        "CollectQueryDataForKernel: INTERNAL ERROR:"
+        "ReadKernelMetricData: INTERNAL ERROR:"
         " Failed to create kernel metric data for kernel ID: {}",
         kernel_id);
   }
@@ -1083,20 +1083,25 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
   pti_result res = ResolveGroupHandleByName(scope, device);
   if (res != PTI_SUCCESS) {
     SPDLOG_WARN("CreateProfilerForDevice: ResolveGroupHandleByName failed for device {}: {}",
-                static_cast<void*>(device), static_cast<int>(res));
+                static_cast<void*>(device), ptiResultTypeToString(res));
     MarkDeviceFailed(scope, device);
     return nullptr;
   }
 
   auto group_it = scope->metrics_group_handles_.find(device);
-  PTI_ASSERT(group_it != scope->metrics_group_handles_.end() && group_it->second != nullptr);
+  if (group_it == scope->metrics_group_handles_.end() || group_it->second == nullptr) {
+    SPDLOG_ERROR("CreateProfilerForDevice: no metric group for device {}",
+                 static_cast<void*>(device));
+    MarkDeviceFailed(scope, device);
+    return nullptr;
+  }
   auto new_profiler = std::make_unique<PtiQueryMetricsProfiler>(device, group_it->second);
   pti_result start_res = new_profiler->StartProfiling(false);
   if (start_res != PTI_SUCCESS) {
     SPDLOG_WARN(
         "CreateProfilerForDevice: StartProfiling failed for device {} ({}); "
         "skipping metrics for this device (likely held by another process)",
-        static_cast<void*>(device), static_cast<int>(start_res));
+        static_cast<void*>(device), ptiResultTypeToString(start_res));
     MarkDeviceFailed(scope, device);
     return nullptr;
   }
@@ -1108,7 +1113,7 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
   pti_result buf_res = scope->buffer_manager_->CreateBuffer(scope->configured_buffer_size_, device);
   if (buf_res != PTI_SUCCESS) {
     SPDLOG_WARN("CreateProfilerForDevice: failed to pre-allocate buffer for device {}: {}",
-                static_cast<void*>(device), static_cast<int>(buf_res));
+                static_cast<void*>(device), ptiResultTypeToString(buf_res));
     new_profiler->StopProfiling();
     MarkDeviceFailed(scope, device);
     return nullptr;
