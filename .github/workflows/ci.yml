@@ -86,7 +86,7 @@ jobs:
       - name: Test
         run: |
           source /opt/intel/oneapi/setvars.sh --include-intel-llvm
-          ctest --test-dir build --no-tests=error --output-on-failure \
+          ctest --test-dir build --no-tests=error --output-on-failure --timeout 300 \
                 -LE "performance|quarantine" \
                 -E "test_unitrace"
 
@@ -175,7 +175,7 @@ jobs:
           call "C:\Program Files (x86)\Intel\oneAPI\setvars-vcvarsall.bat"
           call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
           REM TODO(PTI-88): OverheadRecordsCountsAllOnesViewRecords fails on Windows. Investigation needed. Bug filed.
-          ctest --test-dir build --no-tests=error --output-on-failure ^
+          ctest --test-dir build --no-tests=error --output-on-failure --timeout 300 ^
             -LE "performance|quarantine" ^
             -E "MainFixtureTest.OverheadRecordsCountsAllOnesViewRecords|test_unitrace"
 

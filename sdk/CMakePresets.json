@@ -474,6 +474,7 @@
   "testPresets": [
   {
     "name": "linux-icpx-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-icpx-release",
     "displayName": "Linux Release x64 IntelLLVM Tests",
     "environment": {
@@ -482,6 +483,7 @@
   },
   {
     "name": "linux-clang-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-clang-release",
     "displayName": "Linux Release x64 Clang Tests",
     "environment": {
@@ -490,6 +492,7 @@
   },
   {
     "name": "linux-dpclang-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-dpclang-release",
     "displayName": "Linux Release x64 DPC++ Clang Tests",
     "environment": {
@@ -498,6 +501,7 @@
   },
   {
     "name": "linux-icpx-reldebuginfo",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-icpx-reldebuginfo",
     "displayName": "Linux Release x64 IntelLLVM Tests",
     "environment": {
@@ -506,6 +510,7 @@
   },
   {
     "name": "linux-icpx-debug",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-icpx-debug",
     "displayName": "Linux Debug x64 IntelLLVM Tests",
     "environment": {
@@ -514,6 +519,7 @@
   },
   {
     "name": "linux-clang-debug",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-clang-debug",
     "displayName": "Linux Debug x64 Clang Tests",
     "environment": {
@@ -522,6 +528,7 @@
   },
   {
     "name": "linux-dpclang-debug",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-dpclang-debug",
     "displayName": "Linux Debug x64 DPC++ Clang Tests",
     "environment": {
@@ -530,6 +537,7 @@
   },
   {
     "name": "linux-cov",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-cov",
     "displayName": "Linux Test With Code Coverage",
     "environment": {
@@ -539,6 +547,7 @@
   },
   {
     "name": "linux-icpx-make-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-icpx-make-release",
     "displayName": "Linux Release x64 IntelLLVM Tests",
     "environment": {
@@ -547,6 +556,7 @@
   },
   {
     "name": "linux-icpx-make-debug",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-icpx-make-debug",
     "displayName": "Linux Debug x64 IntelLLVM Tests",
     "environment": {
@@ -555,6 +565,7 @@
   },
   {
     "name": "linux-oneAPI-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-oneAPI-release",
     "displayName": "Linux oneAPI x64 Release Tests",
     "environment": {
@@ -587,6 +598,7 @@
   },
   {
     "name": "linux-gxx-release",
+    "execution": {"timeout": 300},
     "configurePreset": "linux-gxx-release",
     "displayName": "Linux gcc/g++ Tests",
     "environment": {
@@ -595,21 +607,25 @@
   },
   {
     "name": "windows-icx-debug",
+    "execution": {"timeout": 300},
     "displayName": "Windows Debug x64 IntelLLVM Test",
     "configurePreset": "windows-icx-debug"
   },
   {
     "name": "windows-icx-release",
+    "execution": {"timeout": 300},
     "displayName": "Windows Release x64 IntelLLVM Test",
     "configurePreset": "windows-icx-release"
   },
   {
     "name": "windows-icx-reldebuginfo",
+    "execution": {"timeout": 300},
     "displayName": "Windows Release x64 IntelLLVM Test with Debug Info",
     "configurePreset": "windows-icx-reldebuginfo"
   },
   {
     "name": "windows-cov",
+    "execution": {"timeout": 300},
     "configurePreset": "windows-cov",
     "displayName": "Windows Test With Code Coverage",
     "environment": {
@@ -619,16 +635,19 @@
   },
   {
     "name": "windows-oneAPI-release",
+    "execution": {"timeout": 300},
     "configurePreset": "windows-oneAPI-release",
     "displayName": "Windows oneAPI Release Test"
   },
   {
     "name": "windows-ci-release",
+    "execution": {"timeout": 300},
     "displayName": "Windows CI Release Test",
     "configurePreset": "windows-ci-release"
   },
   {
     "name": "windows-ci-debug",
+    "execution": {"timeout": 300},
     "displayName": "Windows CI Debug Test",
     "configurePreset": "windows-ci-debug"
   }
