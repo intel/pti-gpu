@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -36,6 +37,12 @@ namespace {
 std::mutex g_level_zero_api_mutex;
 }  // namespace
 
+// Per-device locks, created once by InitDeviceSlots and never added or removed afterwards.
+struct PtiScopeDeviceLocks {
+  std::shared_mutex mutex_;  // profiler slot, group handle, failed flag, ring
+  std::mutex store_mutex_;   // ring writes from collectors that hold mutex_ shared
+};
+
 // Complete handle type
 struct _pti_scope_collection_handle_t {
   _pti_scope_collection_handle_t() = default;
@@ -47,8 +54,8 @@ struct _pti_scope_collection_handle_t {
   // Multi-device support
   std::unordered_set<pti_device_handle_t>
       requested_devices_;  // Devices user requested to profile, empty in auto-detect mode
-  std::unordered_set<pti_device_handle_t>
-      failed_devices_;  // Devices that failed configuration or activation
+  std::unordered_map<pti_device_handle_t, bool>
+      failed_devices_;  // True for devices that failed configuration or activation
   std::unordered_set<pti_device_handle_t>
       available_devices_;  // Devices enumerated by the last Configure
   bool auto_detect_mode_ =
@@ -71,14 +78,17 @@ struct _pti_scope_collection_handle_t {
   std::atomic<bool> is_collection_active_ = false;
 
   pti_callback_subscriber_handle callback_subscriber_ = 0;
-  std::mutex data_mutex_;  // Thread safety for callback access
+  // Lock order: handle_mutex_, then device locks. Callbacks take only their own device lock, so
+  // whole-handle state is written with handle_mutex_ and every device lock held.
+  std::mutex handle_mutex_;
+  std::unordered_map<pti_device_handle_t, PtiScopeDeviceLocks> device_locks_;
 
   // Declared before buffer_manager_ so it is destroyed after the records that point into it;
   // returned _kernel_name stays valid until Disable
   StringPool kernel_names_;
 
   std::unique_ptr<PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer>> buffer_manager_;
-  size_t configured_buffer_size_ = 0;
+  std::atomic<size_t> configured_buffer_size_ = 0;
 
   // Destructor to handle cleanup
   ~_pti_scope_collection_handle_t() {
@@ -90,7 +100,7 @@ struct _pti_scope_collection_handle_t {
             pti_result stop_result = profiler->StopProfiling();
             if (stop_result != PTI_SUCCESS) {
               SPDLOG_WARN("Failed to stop profiler for device {}: {}", static_cast<void*>(device),
-                          static_cast<int>(stop_result));
+                          ptiResultTypeToString(stop_result));
             }
           }
         }
@@ -114,6 +124,110 @@ struct _pti_scope_collection_handle_t {
     }
   }
 };
+
+// Builds every per-device container once. After this no per-device container gains or loses a
+// key, so callbacks on different devices can use them without a common lock.
+inline void InitDeviceSlots(pti_scope_collection_handle_t scope,
+                            const std::vector<pti_device_handle_t>& devices) {
+  if (!scope->device_locks_.empty()) {
+    return;
+  }
+  // Built aside and swapped in, so a failed allocation leaves no partial table behind.
+  decltype(scope->query_profilers_) profilers;
+  decltype(scope->metrics_group_handles_) groups;
+  decltype(scope->failed_devices_) failed;
+  decltype(scope->device_locks_) locks;
+  for (pti_device_handle_t device : devices) {
+    profilers.try_emplace(device, nullptr);
+    groups.try_emplace(device, nullptr);
+    failed.try_emplace(device, false);
+    locks.try_emplace(device);
+  }
+  scope->query_profilers_.swap(profilers);
+  scope->metrics_group_handles_.swap(groups);
+  scope->failed_devices_.swap(failed);
+  scope->device_locks_.swap(locks);
+}
+
+inline PtiScopeDeviceLocks* FindDeviceLocks(pti_scope_collection_handle_t scope,
+                                            pti_device_handle_t device) {
+  auto it = scope->device_locks_.find(device);
+  return (it == scope->device_locks_.end()) ? nullptr : &it->second;
+}
+
+// Caller holds handle_mutex_, so no two threads lock several devices at once.
+inline std::vector<std::unique_lock<std::shared_mutex>> LockAllDevices(
+    pti_scope_collection_handle_t scope) {
+  std::vector<std::unique_lock<std::shared_mutex>> locks;
+  locks.reserve(scope->device_locks_.size());
+  for (auto& [device, device_locks] : scope->device_locks_) {
+    locks.emplace_back(device_locks.mutex_);
+  }
+  return locks;
+}
+
+// Exclusive lock on one device; does not own a lock if the device has no slot.
+inline std::unique_lock<std::shared_mutex> LockDevice(pti_scope_collection_handle_t scope,
+                                                      pti_device_handle_t device) {
+  PtiScopeDeviceLocks* locks = FindDeviceLocks(scope, device);
+  if (locks == nullptr) {
+    // Every buffer's device got a slot at the first Configure, so this is a PTI bug.
+    SPDLOG_ERROR("LockDevice: no device slot for device {}", static_cast<void*>(device));
+    return {};
+  }
+  return std::unique_lock<std::shared_mutex>(locks->mutex_);
+}
+
+// Stops and destroys profilers on scope exit. Declare it before the locks so this runs after
+// they are released: profiler teardown takes Level Zero collector locks.
+struct ScopeRetiredProfilers {
+  std::vector<std::unique_ptr<PtiQueryMetricsProfiler>> profilers_;
+  ~ScopeRetiredProfilers() {
+    for (auto& profiler : profilers_) {
+      try {
+        pti_result stop_result = profiler->StopProfiling();
+        if (stop_result != PTI_SUCCESS) {
+          SPDLOG_WARN("Failed to stop a reconfigured profiler: {}",
+                      ptiResultTypeToString(stop_result));
+        }
+      } catch (const std::exception& e) {
+        SPDLOG_DEBUG("Exception stopping a reconfigured profiler: {}", e.what());
+      } catch (...) {
+        SPDLOG_DEBUG("Unknown exception stopping a reconfigured profiler");
+      }
+    }
+  }
+};
+
+// Resets per-device values but keeps every key. Caller holds every device lock.
+inline void ResetDeviceSlots(pti_scope_collection_handle_t scope,
+                             std::vector<std::unique_ptr<PtiQueryMetricsProfiler>>& retired) {
+  // The only allocation; done first so a failure leaves every slot untouched.
+  retired.reserve(retired.size() + scope->query_profilers_.size());
+  for (auto& [device, failed] : scope->failed_devices_) {
+    failed = false;
+  }
+  for (auto& [device, group] : scope->metrics_group_handles_) {
+    group = nullptr;
+  }
+  for (auto& [device, profiler] : scope->query_profilers_) {
+    if (profiler) {
+      retired.push_back(std::move(profiler));
+    }
+  }
+}
+
+inline void MarkDeviceFailed(pti_scope_collection_handle_t scope, pti_device_handle_t device) {
+  auto it = scope->failed_devices_.find(device);
+  if (it != scope->failed_devices_.end()) {
+    it->second = true;
+  }
+}
+
+inline bool IsDeviceFailed(pti_scope_collection_handle_t scope, pti_device_handle_t device) {
+  auto it = scope->failed_devices_.find(device);
+  return it != scope->failed_devices_.end() && it->second;
+}
 
 /**
  * @brief Helper to get all system devices
@@ -456,7 +570,13 @@ inline pti_result ResolveGroupFromMetricNames(pti_scope_collection_handle_t scop
     return ValidateMetricAvailability(scope_collection_handle, metric_count);
   }
 
-  scope_collection_handle->metrics_group_handles_[device] = found_group;
+  auto group_it = scope_collection_handle->metrics_group_handles_.find(device);
+  if (group_it == scope_collection_handle->metrics_group_handles_.end()) {
+    SPDLOG_ERROR("ResolveGroupFromMetricNames: no device slot for device {}",
+                 static_cast<void*>(device));
+    return PTI_ERROR_INTERNAL;
+  }
+  group_it->second = found_group;
 
   // Fill other requested properties
   if (scope_collection_handle->requested_metric_names_[0] == nullptr) {
@@ -493,7 +613,13 @@ inline pti_result ResolveGroupHandleByName(pti_scope_collection_handle_t scope_c
       continue;
     }
     if (g._name != nullptr && std::strcmp(g._name, target_name) == 0) {
-      scope_collection_handle->metrics_group_handles_[device] = g._handle;
+      auto group_it = scope_collection_handle->metrics_group_handles_.find(device);
+      if (group_it == scope_collection_handle->metrics_group_handles_.end()) {
+        SPDLOG_ERROR("ResolveGroupHandleByName: no device slot for device {}",
+                     static_cast<void*>(device));
+        return PTI_ERROR_INTERNAL;
+      }
+      group_it->second = g._handle;
       return PTI_SUCCESS;
     }
   }
@@ -734,12 +860,14 @@ inline bool ValidateQueryAndEvent(zet_metric_query_handle_t query,
  * @return true if data was successfully retrieved, false otherwise
  */
 inline bool GetRawMetricData(zet_metric_query_handle_t query, std::vector<uint8_t>& raw_data,
-                             [[maybe_unused]] const char* kernel_name, size_t& cached_data_size) {
+                             [[maybe_unused]] const char* kernel_name,
+                             std::atomic<size_t>& cached_data_size) {
   SPDLOG_TRACE("GetRawMetricData: Attempting to retrieve raw metric data for kernel: {}",
                kernel_name);
   // The raw size is a property of the metric group, identical for every query,
   // so it is probed once per profiler and reused from then on.
-  if (cached_data_size == 0) {
+  size_t raw_data_size = cached_data_size.load();
+  if (raw_data_size == 0) {
     size_t queried_size = 0;
     ze_result_t size_status = zetMetricQueryGetData(query, &queried_size, nullptr);
     if (size_status != ZE_RESULT_SUCCESS) {
@@ -752,10 +880,10 @@ inline bool GetRawMetricData(zet_metric_query_handle_t query, std::vector<uint8_
       SPDLOG_TRACE("GetRawMetricData: No metric data available for kernel: {}", kernel_name);
       return false;
     }
-    cached_data_size = queried_size;
+    cached_data_size.store(queried_size);
+    raw_data_size = queried_size;
   }
 
-  size_t raw_data_size = cached_data_size;
   raw_data.resize(raw_data_size);
   ze_result_t status = zetMetricQueryGetData(query, &raw_data_size, raw_data.data());
   if (status != ZE_RESULT_SUCCESS) {
@@ -782,6 +910,12 @@ inline bool StoreKernelData(pti_scope_collection_handle_t scope_collection_handl
                             std::unique_ptr<KernelMetricData> kernel_data) {
   SPDLOG_DEBUG("StoreKernelData: Storing data for kernel ID: {}, raw data size: {} bytes",
                kernel_data->kernel_id, kernel_data->data_size);
+  PtiScopeDeviceLocks* locks = FindDeviceLocks(scope_collection_handle, device);
+  if (locks == nullptr) {
+    return false;
+  }
+  // Collectors hold the device lock shared, and the ring has no lock of its own.
+  std::lock_guard<std::mutex> store_lock(locks->store_mutex_);
   PtiMetricsScopeBuffer* buffer = scope_collection_handle->buffer_manager_->GetDeviceBuffer(device);
   return buffer && buffer->AddKernelRecord(std::move(kernel_data));
 }
@@ -812,10 +946,95 @@ inline bool ValidateAppendedOperation(pti_callback_gpu_op_data* callback_data,
   }
 }
 
-// Forward declaration for the helper function
-void CollectQueryDataForKernel(pti_scope_collection_handle_t scope_collection_handle,
-                               uint64_t kernel_id, const char* kernel_name,
-                               ze_command_queue_handle_t queue, pti_device_handle_t device);
+inline PtiQueryMetricsProfiler* FindProfiler(pti_scope_collection_handle_t scope,
+                                             pti_device_handle_t device) {
+  auto it = scope->query_profilers_.find(device);
+  if (it == scope->query_profilers_.end() || !it->second) {
+    return nullptr;
+  }
+  return it->second.get();
+}
+
+// Reads the completed query of `kernel_id` into a record. Returns nullptr when there is nothing to
+// store; the slot must then be kept, because its data was not read.
+inline std::unique_ptr<KernelMetricData> ReadKernelMetricData(
+    pti_scope_collection_handle_t scope_collection_handle, PtiQueryMetricsProfiler* profiler,
+    uint64_t kernel_id, const char* kernel_name, ze_command_queue_handle_t queue) {
+  auto [query, completion_event] = profiler->GetSlotForKernel(kernel_id);
+  if (!ValidateQueryAndEvent(query, completion_event, kernel_id)) {
+    return nullptr;
+  }
+
+  std::vector<uint8_t> raw_data;
+  if (!GetRawMetricData(query, raw_data, kernel_name, profiler->MutableCachedRawDataSize())) {
+    SPDLOG_DEBUG(
+        "CollectQueryDataForKernel: INTERNAL ERROR:"
+        " Failed to get raw metric data for kernel ID: {}",
+        kernel_id);
+    return nullptr;
+  }
+
+  auto kernel_data = CreateKernelMetricData(scope_collection_handle->kernel_names_, kernel_id,
+                                            kernel_name, raw_data.data(), raw_data.size(), queue);
+  if (!kernel_data) {
+    SPDLOG_DEBUG(
+        "CollectQueryDataForKernel: INTERNAL ERROR:"
+        " Failed to create kernel metric data for kernel ID: {}",
+        kernel_id);
+  }
+  return kernel_data;
+}
+
+/**
+ * @brief Collect query data for a completed kernel operation
+ * This function retrieves raw metric data from the query associated with the kernel
+ * and stores it in the collection buffer for later processing
+ *
+ * @param[in] scope_collection_handle    Scope collection handle
+ * @param[in] kernel_id                  Unique identifier for the kernel
+ * @param[in] kernel_name                Name of the kernel
+ * @param[in] queue                      Level Zero command queue handle
+ * @param[in] device                     Device the kernel ran on
+ */
+inline void CollectQueryDataForKernel(pti_scope_collection_handle_t scope_collection_handle,
+                                      uint64_t kernel_id, const char* kernel_name,
+                                      ze_command_queue_handle_t queue, pti_device_handle_t device) {
+  SPDLOG_TRACE("CollectQueryDataForKernel: Collecting query data for kernel ID: {}", kernel_id);
+  PtiScopeDeviceLocks* locks = FindDeviceLocks(scope_collection_handle, device);
+  if (locks == nullptr) {
+    return;
+  }
+  std::shared_lock<std::shared_mutex> lock(locks->mutex_);
+
+  PtiQueryMetricsProfiler* profiler = FindProfiler(scope_collection_handle, device);
+  if (profiler == nullptr) {
+    SPDLOG_TRACE("CollectQueryDataForKernel: no profiler for device {}, skipping",
+                 static_cast<void*>(device));
+    return;
+  }
+
+  auto kernel_data =
+      ReadKernelMetricData(scope_collection_handle, profiler, kernel_id, kernel_name, queue);
+  if (!kernel_data) {
+    return;
+  }
+
+  [[maybe_unused]] size_t data_size = kernel_data->data_size;
+  if (StoreKernelData(scope_collection_handle, device, std::move(kernel_data))) {
+    SPDLOG_TRACE(
+        "CollectQueryDataForKernel: Successfully collected {} bytes of metric data for kernel: {}",
+        data_size, kernel_name);
+  } else {
+    // The buffer already warned once if the record is larger than the whole budget
+    SPDLOG_DEBUG(
+        "CollectQueryDataForKernel: Failed to store metric data for kernel ID {} on device {}; "
+        "record dropped",
+        kernel_id, static_cast<void*>(device));
+  }
+
+  // The data has been read, so the slot can serve another kernel.
+  profiler->RecycleKernelSlot(kernel_id, static_cast<ze_device_handle_t>(device));
+}
 
 inline void HandleGpuOperationCompleted(pti_scope_collection_handle_t scope_collection_handle,
                                         pti_callback_gpu_op_data* callback_data,
@@ -843,18 +1062,10 @@ inline void HandleGpuOperationCompleted(pti_scope_collection_handle_t scope_coll
   }
 }
 
-inline PtiQueryMetricsProfiler* FindProfiler(pti_scope_collection_handle_t scope,
-                                             pti_device_handle_t device) {
-  auto it = scope->query_profilers_.find(device);
-  if (it == scope->query_profilers_.end() || !it->second) {
-    return nullptr;
-  }
-  return it->second.get();
-}
-
 inline bool ShouldLazyCreateProfiler(pti_scope_collection_handle_t scope,
                                      pti_device_handle_t device) {
-  if (scope->failed_devices_.count(device)) {
+  auto failed_it = scope->failed_devices_.find(device);
+  if (failed_it == scope->failed_devices_.end() || failed_it->second) {
     return false;
   }
   if (scope->auto_detect_mode_) {
@@ -873,20 +1084,20 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
   if (res != PTI_SUCCESS) {
     SPDLOG_WARN("CreateProfilerForDevice: ResolveGroupHandleByName failed for device {}: {}",
                 static_cast<void*>(device), static_cast<int>(res));
-    scope->failed_devices_.insert(device);
+    MarkDeviceFailed(scope, device);
     return nullptr;
   }
 
-  PTI_ASSERT(scope->metrics_group_handles_[device] != nullptr);
-  auto new_profiler =
-      std::make_unique<PtiQueryMetricsProfiler>(device, scope->metrics_group_handles_[device]);
+  auto group_it = scope->metrics_group_handles_.find(device);
+  PTI_ASSERT(group_it != scope->metrics_group_handles_.end() && group_it->second != nullptr);
+  auto new_profiler = std::make_unique<PtiQueryMetricsProfiler>(device, group_it->second);
   pti_result start_res = new_profiler->StartProfiling(false);
   if (start_res != PTI_SUCCESS) {
     SPDLOG_WARN(
         "CreateProfilerForDevice: StartProfiling failed for device {} ({}); "
         "skipping metrics for this device (likely held by another process)",
         static_cast<void*>(device), static_cast<int>(start_res));
-    scope->failed_devices_.insert(device);
+    MarkDeviceFailed(scope, device);
     return nullptr;
   }
 
@@ -899,12 +1110,20 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
     SPDLOG_WARN("CreateProfilerForDevice: failed to pre-allocate buffer for device {}: {}",
                 static_cast<void*>(device), static_cast<int>(buf_res));
     new_profiler->StopProfiling();
-    scope->failed_devices_.insert(device);
+    MarkDeviceFailed(scope, device);
     return nullptr;
   }
 
+  auto profiler_it = scope->query_profilers_.find(device);
+  if (profiler_it == scope->query_profilers_.end()) {
+    SPDLOG_ERROR("CreateProfilerForDevice: no device slot for device {}",
+                 static_cast<void*>(device));
+    new_profiler->StopProfiling();
+    MarkDeviceFailed(scope, device);
+    return nullptr;
+  }
   PtiQueryMetricsProfiler* raw = new_profiler.get();
-  scope->query_profilers_[device] = std::move(new_profiler);
+  profiler_it->second = std::move(new_profiler);
   SPDLOG_DEBUG("CreateProfilerForDevice: lazily created profiler for device {}",
                static_cast<void*>(device));
   return raw;
@@ -917,7 +1136,12 @@ inline void HandleAppendEnter(pti_scope_collection_handle_t scope,
   PTI_ASSERT(scope != nullptr);
   PTI_ASSERT(callback_data != nullptr);
   PTI_ASSERT(callback_data->_phase == PTI_CB_PHASE_API_ENTER);
-  std::lock_guard<std::mutex> lock(scope->data_mutex_);
+  PtiScopeDeviceLocks* locks = FindDeviceLocks(scope, device);
+  if (locks == nullptr) {
+    SPDLOG_DEBUG("HandleAppendEnter: skipping device {} (not enumerated at Configure)",
+                 static_cast<void*>(device));
+    return;
+  }
 
   uint64_t kernel_id = 0;
   if (callback_data->_operation_count > 0 && callback_data->_operation_details != nullptr) {
@@ -927,11 +1151,28 @@ inline void HandleAppendEnter(pti_scope_collection_handle_t scope,
     kernel_id = op_details->_operation_id;
   }
 
-  PtiQueryMetricsProfiler* profiler = FindProfiler(scope, device);
-  if (profiler == nullptr) {
+  // Shared when the profiler exists or will not be created, so appends don't wait for
+  // completion reads on this device.
+  {
+    std::shared_lock<std::shared_mutex> shared_lock(locks->mutex_);
+    PtiQueryMetricsProfiler* profiler = FindProfiler(scope, device);
+    if (profiler != nullptr) {
+      SPDLOG_TRACE("API Enter phase - injecting query begin (kernel ID: {})", kernel_id);
+      profiler->HandleKernelAppendEnter(ctx.cmd_list, ctx.device, kernel_id);
+      return;
+    }
     if (!ShouldLazyCreateProfiler(scope, device)) {
       SPDLOG_DEBUG("HandleAppendEnter: skipping device {} (not requested or previously failed)",
                    static_cast<void*>(device));
+      return;
+    }
+  }
+
+  // Exclusive for lazy creation; another append may have created it in between.
+  std::unique_lock<std::shared_mutex> lock(locks->mutex_);
+  PtiQueryMetricsProfiler* profiler = FindProfiler(scope, device);
+  if (profiler == nullptr) {
+    if (!ShouldLazyCreateProfiler(scope, device)) {
       return;
     }
     profiler = CreateProfilerForDevice(scope, device);
@@ -944,8 +1185,6 @@ inline void HandleAppendEnter(pti_scope_collection_handle_t scope,
   profiler->HandleKernelAppendEnter(ctx.cmd_list, ctx.device, kernel_id);
 }
 
-// TODO(JIRA): EXIT only reads query_profilers_; could use a per-device
-// read/shared lock instead of data_mutex_.
 inline void HandleAppendExit(pti_scope_collection_handle_t scope,
                              pti_callback_gpu_op_data* callback_data,
                              pti_gpu_op_details* op_details, const GpuOperationContext& ctx,
@@ -953,7 +1192,11 @@ inline void HandleAppendExit(pti_scope_collection_handle_t scope,
   PTI_ASSERT(scope != nullptr);
   PTI_ASSERT(callback_data != nullptr);
   PTI_ASSERT(callback_data->_phase == PTI_CB_PHASE_API_EXIT);
-  std::lock_guard<std::mutex> lock(scope->data_mutex_);
+  PtiScopeDeviceLocks* locks = FindDeviceLocks(scope, device);
+  if (locks == nullptr) {
+    return;
+  }
+  std::shared_lock<std::shared_mutex> lock(locks->mutex_);
 
   PtiQueryMetricsProfiler* profiler = FindProfiler(scope, device);
   if (profiler == nullptr) {

@@ -394,7 +394,7 @@ if(HAVE_SYCL)
     PRIVATE "${PROJECT_SOURCE_DIR}/src/utils")
 
   target_link_libraries(metrics_scope_buffer_handler_suite PUBLIC spdlog::spdlog
-    GTest::gtest_main Pti::pti_view LevelZero::level-zero ${FS_LIB})
+    GTest::gtest_main Pti::pti_view LevelZero::level-zero LevelZero::level-zero-ext ${FS_LIB})
 
   add_executable(metrics_scope_parallel metrics_scope_parallel.cc)
   target_include_directories(
@@ -764,6 +764,7 @@ if(HAVE_SYCL)
     metrics_scope_buffer_handler_suite
     DISCOVERY_TIMEOUT 60
     PROPERTIES
+       TIMEOUT 120
        LABELS "functional"
        LABELS "metrics"
        LABELS "hw-metrics-scope"

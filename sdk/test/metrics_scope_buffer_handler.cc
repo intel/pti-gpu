@@ -13,14 +13,19 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "metrics/pti_metrics_scope_buffer.h"
 #include "metrics/pti_metrics_scope_buffer_handler.h"
+#include "metrics/pti_metrics_scope_helper.h"
 #include "pti/pti.h"
 
 // Mock buffer for testing without real GPU resources
@@ -609,4 +614,231 @@ TEST_F(BufferHandlerTest, StartNewCollectionResetsEveryBuffer) {
   EXPECT_EQ(buffer_manager_->GetDeviceBuffer(device2_)->GetRecordCount(), 0u);
   EXPECT_EQ(buffer_manager_->GetDeviceBuffer(device1_)->GetCapacity(), 4096u);
   EXPECT_EQ(buffer_manager_->GetDeviceBuffer(device2_)->GetCapacity(), 4096u);
+}
+
+// Handle-level locking. Fake devices make every handler return right after taking its lock:
+// EXIT and Collect find no profiler, and ENTER fails lazy creation on the null group name
+// without calling Level Zero.
+class ScopeDeviceLockTest : public ::testing::Test {
+ protected:
+  static constexpr auto kBlockedWindow = std::chrono::milliseconds(200);
+  static constexpr auto kFinishTimeout = std::chrono::seconds(10);
+
+  void SetUp() override {
+    handle_ = std::make_unique<_pti_scope_collection_handle_t>();
+    device_a_ = reinterpret_cast<pti_device_handle_t>(0x1000);
+    device_b_ = reinterpret_cast<pti_device_handle_t>(0x2000);
+    device_c_ = reinterpret_cast<pti_device_handle_t>(0x3000);
+    InitDeviceSlots(handle_.get(), {device_a_, device_b_});
+    handle_->buffer_manager_ =
+        std::make_unique<PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer>>();
+    handle_->configured_buffer_size_ = kMinCollectionBufferSize;
+    handle_->auto_detect_mode_ = true;
+    handle_->is_configured_ = true;
+  }
+
+  std::shared_mutex& DeviceLock(pti_device_handle_t device) {
+    return handle_->device_locks_.at(device).mutex_;
+  }
+
+  void Enter(pti_device_handle_t device) {
+    pti_callback_gpu_op_data data{};
+    data._phase = PTI_CB_PHASE_API_ENTER;
+    HandleAppendEnter(handle_.get(), &data, nullptr, GpuOperationContext{}, device);
+  }
+
+  void Exit(pti_device_handle_t device) {
+    pti_callback_gpu_op_data data{};
+    data._phase = PTI_CB_PHASE_API_EXIT;
+    HandleAppendExit(handle_.get(), &data, nullptr, GpuOperationContext{}, device);
+  }
+
+  void Collect(pti_device_handle_t device) {
+    CollectQueryDataForKernel(handle_.get(), 1, "kernel", nullptr, device);
+  }
+
+  // Returns once the worker is running, so the blocked window measures the handler only.
+  static std::future<void> Launch(std::function<void()> fn) {
+    std::promise<void> started;
+    std::future<void> started_future = started.get_future();
+    std::future<void> done = std::async(
+        std::launch::async, [fn = std::move(fn), started = std::move(started)]() mutable {
+          started.set_value();
+          fn();
+        });
+    started_future.wait();
+    return done;
+  }
+
+  static void ExpectBlocked(const char* what, std::future<void>& done) {
+    EXPECT_EQ(done.wait_for(kBlockedWindow), std::future_status::timeout)
+        << what << " did not wait";
+  }
+
+  static void ExpectFinishes(const char* what, std::future<void>& done) {
+    EXPECT_EQ(done.wait_for(kFinishTimeout), std::future_status::ready)
+        << what << " did not finish";
+  }
+
+  void ExpectSlotCounts(const char* what, size_t expected) {
+    EXPECT_EQ(handle_->device_locks_.size(), expected) << what;
+    EXPECT_EQ(handle_->query_profilers_.size(), expected) << what;
+    EXPECT_EQ(handle_->metrics_group_handles_.size(), expected) << what;
+    EXPECT_EQ(handle_->failed_devices_.size(), expected) << what;
+  }
+
+  std::unique_ptr<_pti_scope_collection_handle_t> handle_;
+  pti_device_handle_t device_a_;
+  pti_device_handle_t device_b_;
+  pti_device_handle_t device_c_;
+};
+
+// In each step the pending calls are declared before the lock, so the lock is released before
+// their futures wait for the workers, even when a check fails.
+TEST_F(ScopeDeviceLockTest, CallbacksTakeOnlyTheirOwnDeviceLock) {
+  {
+    std::vector<std::future<void>> pending;
+    std::shared_lock<std::shared_mutex> held(DeviceLock(device_a_));
+    pending.push_back(Launch([this] { Exit(device_a_); }));
+    ExpectFinishes("EXIT on A with A held shared", pending.back());
+    pending.push_back(Launch([this] { Collect(device_a_); }));
+    ExpectFinishes("Collect on A with A held shared", pending.back());
+    pending.push_back(Launch([this] { Enter(device_a_); }));
+    ExpectBlocked("lazy-creating ENTER on A with A held shared", pending.back());
+    held.unlock();
+    ExpectFinishes("lazy-creating ENTER on A after release", pending.back());
+  }
+  {
+    // The failed lazy creation above marked A failed, so ENTER on A never creates a profiler.
+    ASSERT_TRUE(handle_->failed_devices_.at(device_a_));
+    std::vector<std::future<void>> pending;
+    std::shared_lock<std::shared_mutex> held(DeviceLock(device_a_));
+    pending.push_back(Launch([this] { Enter(device_a_); }));
+    ExpectFinishes("ENTER on failed A with A held shared", pending.back());
+  }
+  {
+    std::vector<std::future<void>> pending;
+    std::unique_lock<std::shared_mutex> held(DeviceLock(device_a_));
+    pending.push_back(Launch([this] { Enter(device_b_); }));
+    ExpectFinishes("ENTER on B with A held exclusive", pending.back());
+    pending.push_back(Launch([this] { Exit(device_b_); }));
+    ExpectFinishes("EXIT on B with A held exclusive", pending.back());
+    pending.push_back(Launch([this] { Collect(device_b_); }));
+    ExpectFinishes("Collect on B with A held exclusive", pending.back());
+    pending.push_back(Launch([this] { Exit(device_a_); }));
+    ExpectBlocked("EXIT on A with A held exclusive", pending.back());
+    pending.push_back(Launch([this] { Collect(device_a_); }));
+    ExpectBlocked("Collect on A with A held exclusive", pending.back());
+    held.unlock();
+    ExpectFinishes("EXIT on A after release", pending[3]);
+    ExpectFinishes("Collect on A after release", pending[4]);
+  }
+  {
+    // Lets ENTER reach lazy creation, which reads handle-level state.
+    handle_->failed_devices_.at(device_a_) = false;
+    std::vector<std::future<void>> pending;
+    std::unique_lock<std::mutex> held(handle_->handle_mutex_);
+    pending.push_back(Launch([this] { Enter(device_a_); }));
+    ExpectFinishes("ENTER with the handle mutex held", pending.back());
+    pending.push_back(Launch([this] { Exit(device_a_); }));
+    ExpectFinishes("EXIT with the handle mutex held", pending.back());
+    pending.push_back(Launch([this] { Collect(device_a_); }));
+    ExpectFinishes("Collect with the handle mutex held", pending.back());
+  }
+  {
+    std::vector<std::future<void>> pending;
+    std::unique_lock<std::mutex> handle_lock(handle_->handle_mutex_);
+    auto all_locks = LockAllDevices(handle_.get());
+    pending.push_back(Launch([this] { Exit(device_a_); }));
+    ExpectBlocked("EXIT on A with every device locked", pending.back());
+    pending.push_back(Launch([this] { Exit(device_b_); }));
+    ExpectBlocked("EXIT on B with every device locked", pending.back());
+    all_locks.clear();
+    ExpectFinishes("EXIT on A after release", pending[0]);
+    ExpectFinishes("EXIT on B after release", pending[1]);
+  }
+}
+
+TEST_F(ScopeDeviceLockTest, LazyCreationFollowsFailedFlagAndRequestedDevices) {
+  EXPECT_TRUE(ShouldLazyCreateProfiler(handle_.get(), device_a_)) << "fresh slot, auto mode";
+  handle_->failed_devices_.at(device_a_) = true;
+  EXPECT_FALSE(ShouldLazyCreateProfiler(handle_.get(), device_a_)) << "failed slot";
+  handle_->failed_devices_.at(device_a_) = false;
+
+  handle_->auto_detect_mode_ = false;
+  handle_->requested_devices_ = {device_b_};
+  EXPECT_TRUE(ShouldLazyCreateProfiler(handle_.get(), device_b_)) << "requested, explicit mode";
+  EXPECT_FALSE(ShouldLazyCreateProfiler(handle_.get(), device_a_)) << "unrequested, explicit mode";
+}
+
+TEST_F(ScopeDeviceLockTest, StoresOnOneDeviceAreSerializedAndKeepEveryRecord) {
+  constexpr int kThreads = 8;
+  constexpr int kRecordsPerThread = 500;
+  handle_->buffer_manager_->RegisterDevice(device_a_);
+  ASSERT_EQ(handle_->buffer_manager_->CreateBuffer(64 * 1024 * 1024, device_a_), PTI_SUCCESS);
+  auto* buffer = handle_->buffer_manager_->GetDeviceBuffer(device_a_);
+
+  {
+    std::vector<std::future<void>> pending;
+    std::unique_lock<std::mutex> held(handle_->device_locks_.at(device_a_).store_mutex_);
+    pending.push_back(Launch([this] { StoreKernelData(handle_.get(), device_a_, MakeRecord(0)); }));
+    ExpectBlocked("store on A with A's store mutex held", pending.back());
+    held.unlock();
+    ExpectFinishes("store on A after release", pending.back());
+  }
+  EXPECT_EQ(buffer->GetRecordCount(), 1u);
+
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([this, t] {
+      for (int i = 0; i < kRecordsPerThread; ++i) {
+        StoreKernelData(handle_.get(), device_a_, MakeRecord(1 + t * kRecordsPerThread + i));
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(buffer->GetRecordCount(), static_cast<size_t>(1 + kThreads * kRecordsPerThread));
+  EXPECT_EQ(buffer->GetLostCount(), 0u);
+
+  EXPECT_FALSE(StoreKernelData(handle_.get(), device_c_, MakeRecord(1))) << "unknown device";
+  EXPECT_EQ(handle_->buffer_manager_->GetDeviceBuffer(device_c_), nullptr);
+}
+
+TEST_F(ScopeDeviceLockTest, DeviceSlotsKeepTheirKeysAfterTheFirstConfigure) {
+  ExpectSlotCounts("after init", 2);
+  for (pti_device_handle_t device : {device_a_, device_b_}) {
+    EXPECT_EQ(handle_->query_profilers_.at(device), nullptr);
+    EXPECT_EQ(handle_->metrics_group_handles_.at(device), nullptr);
+    EXPECT_FALSE(handle_->failed_devices_.at(device));
+  }
+  auto* lock_a = &handle_->device_locks_.at(device_a_);
+
+  InitDeviceSlots(handle_.get(), {device_a_, device_b_, device_c_});
+  ExpectSlotCounts("after a second init", 2);
+  EXPECT_EQ(&handle_->device_locks_.at(device_a_), lock_a);
+
+  Enter(device_a_);
+  ExpectSlotCounts("after a failed lazy creation", 2);
+  EXPECT_TRUE(handle_->failed_devices_.at(device_a_));
+  EXPECT_FALSE(handle_->failed_devices_.at(device_b_));
+  EXPECT_EQ(handle_->query_profilers_.at(device_a_), nullptr);
+
+  Enter(device_c_);
+  Exit(device_c_);
+  Collect(device_c_);
+  ExpectSlotCounts("after callbacks on an unknown device", 2);
+  EXPECT_EQ(handle_->device_locks_.count(device_c_), 0u);
+  EXPECT_EQ(handle_->buffer_manager_->GetDeviceBuffer(device_c_), nullptr);
+
+  handle_->metrics_group_handles_.at(device_a_) =
+      reinterpret_cast<pti_metrics_group_handle_t>(0x42);
+  std::vector<std::unique_ptr<PtiQueryMetricsProfiler>> retired;
+  ResetDeviceSlots(handle_.get(), retired);
+  ExpectSlotCounts("after reset", 2);
+  EXPECT_FALSE(handle_->failed_devices_.at(device_a_));
+  EXPECT_EQ(handle_->metrics_group_handles_.at(device_a_), nullptr);
+  EXPECT_TRUE(retired.empty());
+  EXPECT_EQ(&handle_->device_locks_.at(device_a_), lock_a);
 }
