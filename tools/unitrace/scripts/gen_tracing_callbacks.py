@@ -922,7 +922,7 @@ def gen_to_hex_string_functions(f):
     f.write("#define TO_HEX_STRING(str, val) \\\n")
     f.write("    {char buffer[32]; \\\n")
     if (sys.platform == 'win32'):
-        f.write("    sprintf_s(buffer, sizeof(buffer), \"0x%lx\", (uintptr_t)(val)); \\\n")
+        f.write("    sprintf_s(buffer, sizeof(buffer), \"0x%\" PRIxPTR, (uintptr_t)(val)); \\\n")
     else:
         f.write("    std::sprintf(buffer, \"0x%lx\", (uintptr_t)(val)); \\\n")
     f.write("    str += std::string(buffer); \\\n")
