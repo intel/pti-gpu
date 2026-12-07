@@ -571,6 +571,8 @@ inline ze_api_version_t GetDriverVersion(ze_driver_handle_t driver) {
   PTI_ASSERT(driver != nullptr);
   auto version = GetDriverApiVersion(driver);
   PTI_ASSERT(version.has_value());
+  // PTI_ASSERT aborts on an empty optional, so value() cannot throw here.
+  // coverity[fun_call_w_exception : FALSE]
   return version.value();
 }
 

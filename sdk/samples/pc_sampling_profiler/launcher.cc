@@ -4,14 +4,18 @@
 // SPDX-License-Identifier: MIT
 // =============================================================
 
+#include <limits.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace {
 
@@ -45,6 +49,23 @@ bool ParsePeriod(const char* argument, uint32_t* result) {
   return true;
 }
 
+bool ParseOutputPath(const char* argument, std::string* result) {
+  constexpr std::string_view kAllowedPunctuation = "/._-+";
+  std::string path;
+  for (const char* c = argument; *c != '\0'; ++c) {
+    if (!std::isalnum(static_cast<unsigned char>(*c)) &&
+        kAllowedPunctuation.find(*c) == std::string_view::npos) {
+      return false;
+    }
+    path.push_back(*c);
+  }
+  if (path.empty() || path.size() >= PATH_MAX) {
+    return false;
+  }
+  *result = std::move(path);
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -74,12 +95,15 @@ int main(int argc, char* argv[]) {
       continue;
     }
     if (std::strcmp(argument, "-o") == 0 || std::strcmp(argument, "--output") == 0) {
-      if (++index >= argc || argv[index][0] == '\0') {
-        std::cerr << "Error: --output requires a file path" << std::endl;
+      std::string output_path;
+      if (++index >= argc || !ParseOutputPath(argv[index], &output_path)) {
+        std::cerr << "Error: --output requires a file path containing only letters, digits and "
+                     "'/._-+'"
+                  << std::endl;
         Usage(argv[0]);
         return EXIT_FAILURE;
       }
-      setenv("PTI_PC_SAMPLING_OUTPUT", argv[index], 1);
+      setenv("PTI_PC_SAMPLING_OUTPUT", output_path.c_str(), 1);
       continue;
     }
 
