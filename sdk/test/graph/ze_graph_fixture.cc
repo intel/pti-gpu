@@ -682,7 +682,55 @@ TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceWithOtherContextDestroy) {
   ValidateKernelGeometry();
 }
 
-// Excercise start/stop between replays.
+// Correlation IDs of a native Level Zero Graph (PTI-611): in each execution, the kernels and the
+// zeCommandListAppendGraphExt record have 1 ID, and each execution has its own ID.
+class ZeGraphCorrelationIdTest : public ZeGraphTestSuite,
+                                 public testing::WithParamInterface<GraphRecorded> {
+ protected:
+  static constexpr std::size_t kExecutions = 3;
+};
+
+TEST_P(ZeGraphCorrelationIdTest, EachExecutionHasOneCorrelationId) {
+  auto vectors =
+      CreateDotProductVectors<Workload::DefaultVectorDataType>(Workload::kDefaultVectorSize);
+  auto& [primary, fork_one, fork_two] = GetDotProductLists();
+  auto vec_size = static_cast<std::uint32_t>(Workload::kDefaultVectorSize);
+  ASSERT_EQ(ptiViewSetCallbacks(ProvideBuffer, MarkBuffer), PTI_SUCCESS);
+
+  if (GetParam() == GraphRecorded::kWhileCollecting) {
+    EnableViews(PTI_VIEW_DEVICE_GPU_KERNEL, PTI_VIEW_DRIVER_API);
+  }
+  auto [graph, exec_graph] = CaptureGraph(primary.get(), RecordDotProductGraph, primary.get(),
+                                          fork_one.get(), fork_two.get(), GetEvent(), GetEvent(),
+                                          GetEvent(), kernels_, vectors, &vec_size);
+  if (GetParam() == GraphRecorded::kBeforeEnable) {
+    EnableViews(PTI_VIEW_DEVICE_GPU_KERNEL, PTI_VIEW_DRIVER_API);
+  }
+
+  const uint64_t executions_start = ptiViewGetTimestamp();
+  for (std::size_t i = 0; i < kExecutions; ++i) {
+    *std::get<0>(vectors) = 0;
+    auto* graph_finish = GetEvent(ZE_EVENT_SCOPE_FLAG_HOST);
+    ASSERT_NE(graph_finish, nullptr);
+    ASSERT_NO_FATAL_FAILURE(ExecuteGraph(primary.get(), exec_graph.get(), graph_finish));
+    WaitForGraphExecution(graph_finish);
+    EXPECT_FLOAT_EQ(*std::get<0>(vectors), Workload::Result());
+  }
+  FinalizeCollection();  // disables the views, flushes and parses the buffers
+
+  ValidateGraphExecutionCorrelationIds(
+      record_storage_.kernel_records, record_storage_.api_records, Workload::kDefaultKernelNumber,
+      kExecutions,
+      {{PTI_API_GROUP_LEVELZERO, zeCommandListAppendGraphExt_id, "zeCommandListAppendGraphExt"}},
+      executions_start);
+}
+
+INSTANTIATE_TEST_SUITE_P(NativeGraphExecutions, ZeGraphCorrelationIdTest,
+                         ::testing::Values(GraphRecorded::kBeforeEnable,
+                                           GraphRecorded::kWhileCollecting),
+                         [](const auto& info) { return std::string{ToString(info.param)}; });
+
+// Exercise start/stop between replays.
 TEST_F(ZeGraphTestSuite, TestZeUsmGraphExecutionTraceAcrossStopAndStartTracing) {
   constexpr std::size_t kNumberOfStartStopTracingCycles = 2;
   auto vectors =
