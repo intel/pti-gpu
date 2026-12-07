@@ -429,10 +429,11 @@ class MainFixtureTest : public ::testing::TestWithParam<std::tuple<bool, bool, b
           }
           kernel_view_record_created = true;
           kernel_view_record_count += 1;
-          kernel_timestamps_monotonic = samples_utils::IsMonotonic(
-              {rec->_sycl_task_begin_timestamp, rec->_sycl_enqk_begin_timestamp,
-               rec->_append_timestamp, rec->_submit_timestamp, rec->_start_timestamp,
-               rec->_end_timestamp});
+          kernel_timestamps_monotonic =
+              pti::test::utils::ValidateTimestamps(rec->_sycl_task_begin_timestamp,
+                                                   rec->_sycl_enqk_begin_timestamp,
+                                                   rec->_append_timestamp, rec->_submit_timestamp,
+                                                   rec->_start_timestamp, rec->_end_timestamp) == 0;
           if (rec->_sycl_task_begin_timestamp == 0) {
             kernel_has_task_begin0_record = true;
           }

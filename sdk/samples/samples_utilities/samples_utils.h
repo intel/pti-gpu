@@ -114,23 +114,6 @@ constexpr std::size_t ValidateTimestamps(T... args) {
   return found_issues;
 }
 
-//
-// Returns:    True  - if a_list passed in is a monotonically increasing sequence.
-//             False - if not.
-// Assumption: Operator <= is well defined for this type already.
-//
-template <typename T>
-inline bool IsMonotonic(std::initializer_list<T> a_list) {
-  bool current_state = true;
-  T previous = a_list.begin()[0];
-  for (auto item : a_list) {
-    current_state = current_state && (previous <= item);
-    if (!current_state) return false;
-    previous = item;
-  }
-  return true;
-}
-
 inline std::string StringifyUuid(uint8_t* uuid, std::string additional_string) {
   std::stringstream sstream;
   sstream << additional_string;
