@@ -16,12 +16,14 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
+#include "clock_converter.h"
 #include "consumer_thread.h"
 #include "default_buffer_callbacks.h"
 #include "pti/pti_view.h"
@@ -245,29 +247,21 @@ struct PtiViewRecordHandler {
 #endif  // PTI_CCL_ITT_COMPILE
 
       overhead::SetOverheadCallback(OverheadCollectionCallback);
-      // Get timevalue in nanoseconds for frequency of sync between clock sources
-      // (clock_monotonic_raw and by default clock_realtime)
-      //   Default is 1millisecond --- we allow any value closely bounded by 1second to
-      //   1microsecond.
+      auto refresh_interval_ns = ClockConverter<>::kDefaultRefreshIntervalNs;
       const auto sync_env_string = utils::GetEnv("PTI_CONV_CLOCK_SYNC_TIME_NS");
       if (!sync_env_string.empty()) {
         try {
           const int64_t sync_env_value = std::stoi(sync_env_string);
-          if (sync_env_value >= NSEC_IN_USEC &&
-              sync_env_value <= NSEC_IN_SEC) {    // are we within 1micro to 1sec bounds?
-            sync_clocks_every_ = sync_env_value;  // reset it.
+          if (sync_env_value >= NSEC_IN_USEC && sync_env_value <= NSEC_IN_SEC) {
+            refresh_interval_ns = sync_env_value;
           }
-
-        } catch (std::invalid_argument const& /*ex*/) {
-          sync_clocks_every_ = kDefaultSyncTime;  // default conversion sync time -- 1 ms.
-        } catch (std::out_of_range const& /*ex*/) {
-          sync_clocks_every_ = kDefaultSyncTime;  // default conversion sync time -- 1 ms.
+        } catch (const std::logic_error&) {
+          refresh_interval_ns = ClockConverter<>::kDefaultRefreshIntervalNs;
         }
       }
-      timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-      SPDLOG_INFO("\tClock Sync time (ns) set at: {}", sync_clocks_every_);
-      ts_shift_ =
-          utils::ConversionFactorMonotonicRawToUnknownClock(utils::UserTimestampFunction().load());
+      SPDLOG_INFO("\tClock Sync time (ns) set at: {}", refresh_interval_ns);
+      clock_converter_ = ClockConverter(refresh_interval_ns);
+      clock_converter_.SetUserClock(utils::UserTimestampFunction().load());
     }
   }
 
@@ -364,8 +358,7 @@ struct PtiViewRecordHandler {
     if (!get_timestamp) return pti_result::PTI_ERROR_BAD_ARGUMENT;
     const std::lock_guard<std::mutex> lock(timestamp_api_mtx_);
     utils::SetUserTimestampFunction(get_timestamp);
-    timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-    ts_shift_ = utils::ConversionFactorMonotonicRawToUnknownClock(get_timestamp);
+    clock_converter_.SetUserClock(get_timestamp);
     return pti_result::PTI_SUCCESS;
   }
 
@@ -833,16 +826,9 @@ struct PtiViewRecordHandler {
   }
   inline uint64_t GetUserTimestamp() { return (*utils::UserTimestampFunction().load())(); }
 
-  inline int64_t GetTimeShift() {
+  inline void ConvertTimestamps(std::initializer_list<ClockTimestamp> timestamps) {
     const std::lock_guard<std::mutex> lock(timestamp_api_mtx_);
-
-    uint64_t now = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-    if ((now - timestamp_of_last_ts_shift_) > sync_clocks_every_) {
-      timestamp_of_last_ts_shift_ = utils::GetTime();  // CLOCK_MONOTONIC_RAW or equivalent
-      ts_shift_ =
-          utils::ConversionFactorMonotonicRawToUnknownClock(utils::UserTimestampFunction().load());
-    }
-    return ts_shift_;
+    ApplyClockConversion(clock_converter_.ConvertTimestamps(timestamps));
   }
 
   // Callback API
@@ -966,13 +952,7 @@ struct PtiViewRecordHandler {
   StringPool kernel_name_storage_;
   ViewBufferTable view_buffers_;
   pti::view::BufferConsumer consumer_ = {};  // Starts thread
-  int64_t ts_shift_ = 0;  // conversion factor for switching from default clock to user provided
-                          // one(defaults to monotonic raw)
-  uint64_t timestamp_of_last_ts_shift_ = 0;  // every 1 second we recalculate time_shift_
-  inline static constexpr auto kDefaultSyncTime = 1'000'000ULL;
-  uint64_t sync_clocks_every_ =
-      kDefaultSyncTime;  // time in nanoseconds, sync every millisecond by default --- this can be
-                         // overridden by the env variable PTI_CONV_CLOCK_SYNC_TIME_NS.
+  ClockConverter<> clock_converter_;
   std::atomic<bool> deinit_ = false;
 
   std::map<pti_api_group_id, std::atomic<bool>>
@@ -1140,12 +1120,10 @@ template <typename T>
 inline void DoCommonMemCopy(T& record, const ZeKernelCommandExecutionRecord& rec) {
   utils::Zeroize(record);
 
-  int64_t ts_shift = Instance().GetTimeShift();
-
-  record._append_timestamp = ApplyTimeShift(rec.append_time_, ts_shift);
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
-  record._submit_timestamp = ApplyTimeShift(rec.submit_time_, ts_shift);
+  Instance().ConvertTimestamps({{rec.append_time_, record._append_timestamp},
+                                {rec.start_time_, record._start_timestamp},
+                                {rec.end_time_, record._end_timestamp},
+                                {rec.submit_time_, record._submit_timestamp}});
   record._queue_handle = rec.queue_;
   record._sycl_queue_id = rec.sycl_queue_id_;
   record._context_handle = rec.context_;
@@ -1185,12 +1163,10 @@ inline void MemFillEvent(const ZeKernelCommandExecutionRecord& rec) {
   pti_view_record_memory_fill_v2 record;
   utils::Zeroize(record);
 
-  int64_t ts_shift = Instance().GetTimeShift();
-
-  record._append_timestamp = ApplyTimeShift(rec.append_time_, ts_shift);
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
-  record._submit_timestamp = ApplyTimeShift(rec.submit_time_, ts_shift);
+  Instance().ConvertTimestamps({{rec.append_time_, record._append_timestamp},
+                                {rec.start_time_, record._start_timestamp},
+                                {rec.end_time_, record._end_timestamp},
+                                {rec.submit_time_, record._submit_timestamp}});
   record._queue_handle = rec.queue_;
   record._sycl_queue_id = rec.sycl_queue_id_;
   record._context_handle = rec.context_;
@@ -1219,12 +1195,11 @@ inline void MemFillEvent(const ZeKernelCommandExecutionRecord& rec) {
 }
 
 inline void OverheadCollectionEvent(void* data, const ZeKernelCommandExecutionRecord& /*rec*/) {
-  int64_t ts_shift = Instance().GetTimeShift();
   auto* overhead_record = static_cast<pti_view_record_overhead*>(data);
-  overhead_record->_overhead_start_timestamp_ns =
-      ApplyTimeShift(overhead_record->_overhead_start_timestamp_ns, ts_shift);
-  overhead_record->_overhead_end_timestamp_ns =
-      ApplyTimeShift(overhead_record->_overhead_end_timestamp_ns, ts_shift);
+  Instance().ConvertTimestamps(
+      {{overhead_record->_overhead_start_timestamp_ns,
+        overhead_record->_overhead_start_timestamp_ns},
+       {overhead_record->_overhead_end_timestamp_ns, overhead_record->_overhead_end_timestamp_ns}});
   Instance().InsertRecord(*overhead_record, overhead_record->_overhead_thread_id);
 }
 
@@ -1233,14 +1208,13 @@ inline void SyclRuntimeEvent(void* /*data*/, const ZeKernelCommandExecutionRecor
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_RUNTIME_API;
   record._api_group = pti_api_group_id::PTI_API_GROUP_SYCL;
 
-  int64_t ts_shift = Instance().GetTimeShift();
+  Instance().ConvertTimestamps(
+      {{rec.start_time_, record._start_timestamp}, {rec.end_time_, record._end_timestamp}});
 
   if (external_collection_enabled) {
     GenerateExternalCorrelationRecords(rec);
   }
 
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
   record._thread_id = rec.tid_;
   record._process_id = rec.pid_;
   record._correlation_id = rec.cid_;
@@ -1256,7 +1230,8 @@ inline void SyclApiEvent(const ZeKernelCommandExecutionRecord& rec) {
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_SYCL_API;
   record._api_group = pti_api_group_id::PTI_API_GROUP_SYCL;
 
-  int64_t ts_shift = Instance().GetTimeShift();
+  Instance().ConvertTimestamps(
+      {{rec.start_time_, record._start_timestamp}, {rec.end_time_, record._end_timestamp}});
 
   // Always: the UR record of the same operation can be filtered out, or have another ID. A second
   // request for the same ID makes no records (ExternalCorrelationAlreadyMapped).
@@ -1264,8 +1239,6 @@ inline void SyclApiEvent(const ZeKernelCommandExecutionRecord& rec) {
     GenerateExternalCorrelationRecords(rec);
   }
 
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
   record._thread_id = rec.tid_;
   record._process_id = rec.pid_;
   record._correlation_id = rec.cid_;
@@ -1276,11 +1249,10 @@ inline void SyclApiEvent(const ZeKernelCommandExecutionRecord& rec) {
 
 inline void CommonSynchEvent(pti_view_record_synchronization& record,
                              const ZeKernelCommandExecutionRecord& rec) {
-  int64_t ts_shift = Instance().GetTimeShift();
+  Instance().ConvertTimestamps(
+      {{rec.start_time_, record._start_timestamp}, {rec.end_time_, record._end_timestamp}});
 
   record._api_group = pti_api_group_id::PTI_API_GROUP_LEVELZERO;
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
   record._thread_id = rec.tid_;
   record._correlation_id = rec.cid_;
   record._queue_handle = rec.queue_;
@@ -1366,11 +1338,12 @@ inline void KernelEvent(const ZeKernelCommandExecutionRecord& rec) {
   // as there records go only with runtime API records and not with GPU kernels, memory ops..
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_DEVICE_GPU_KERNEL;
 
-  int64_t ts_shift = Instance().GetTimeShift();
-  record._append_timestamp = ApplyTimeShift(rec.append_time_, ts_shift);
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
-  record._submit_timestamp = ApplyTimeShift(rec.submit_time_, ts_shift);
+  Instance().ConvertTimestamps({{rec.append_time_, record._append_timestamp},
+                                {rec.start_time_, record._start_timestamp},
+                                {rec.end_time_, record._end_timestamp},
+                                {rec.submit_time_, record._submit_timestamp},
+                                {rec.sycl_enqk_begin_time_, record._sycl_enqk_begin_timestamp},
+                                {rec.sycl_task_begin_time_, record._sycl_task_begin_timestamp}});
   record._queue_handle = rec.queue_;
   record._context_handle = rec.context_;
 
@@ -1388,8 +1361,6 @@ inline void KernelEvent(const ZeKernelCommandExecutionRecord& rec) {
   record._sycl_node_id = rec.sycl_node_id_;
   record._sycl_queue_id = rec.sycl_queue_id_;
   record._sycl_invocation_id = rec.sycl_invocation_id_;
-  record._sycl_enqk_begin_timestamp = ApplyTimeShift(rec.sycl_enqk_begin_time_, ts_shift);
-  record._sycl_task_begin_timestamp = ApplyTimeShift(rec.sycl_task_begin_time_, ts_shift);
 
   // Update PCI and UUID info here
   GetDeviceId(record._pci_address, rec.pci_prop_);
@@ -1420,11 +1391,10 @@ inline void ZeDriverEvent(void* /*data*/, const ZeKernelCommandExecutionRecord& 
   pti_view_record_api record;
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_DRIVER_API;
 
-  int64_t ts_shift = Instance().GetTimeShift();
+  Instance().ConvertTimestamps(
+      {{rec.start_time_, record._start_timestamp}, {rec.end_time_, record._end_timestamp}});
 
   record._api_group = pti_api_group_id::PTI_API_GROUP_LEVELZERO;
-  record._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
   record._thread_id = rec.tid_;
   record._process_id = rec.pid_;
   record._api_id = rec.callback_id_;
@@ -1547,9 +1517,8 @@ inline void CommunicationEvent([[maybe_unused]] void* data, CommunicationRecord&
   record_comms._process_id = rec.pid_;
   record_comms._thread_id = rec.tid_;
 
-  int64_t ts_shift = Instance().GetTimeShift();
-  record_comms._start_timestamp = ApplyTimeShift(rec.start_time_, ts_shift);
-  record_comms._end_timestamp = ApplyTimeShift(rec.end_time_, ts_shift);
+  Instance().ConvertTimestamps({{rec.start_time_, record_comms._start_timestamp},
+                                {rec.end_time_, record_comms._end_timestamp}});
 
   record_comms._send_size = rec.send_size_;
   record_comms._recv_size = rec.recv_size_;

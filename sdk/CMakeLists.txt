@@ -195,6 +195,7 @@ endif()
 # Core implementation loaded by pti_view
 add_library(pti MODULE "${PROJECT_SOURCE_DIR}/src/pti_view.cc"
                        "${PROJECT_SOURCE_DIR}/src/pti.cc"
+                       "${PROJECT_SOURCE_DIR}/src/clock_converter.cc"
                        "${PROJECT_SOURCE_DIR}/src/levelzero/ze_driver_init.cc"
                        "${PROJECT_SOURCE_DIR}/src/levelzero/ze_command_visitor.cc"
                        "${PROJECT_SOURCE_DIR}/src/pti_callbacks.cc"

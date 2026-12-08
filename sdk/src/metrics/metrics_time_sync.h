@@ -13,12 +13,33 @@
 #include <cstdint>
 #include <vector>
 
+#include "clock_converter.h"
+#include "utils/utils.h"
+
 // Conversion of time-based sample timestamps from the metric timer to the user clock, the clock
 // of view records. All times are in ns. A metric timer narrower than 64 bits wraps around every
 // timer_span ns; timer_span is 0 for a timer that does not wrap around.
 
 namespace pti {
 namespace metrics {
+
+// Measures the shift of the user clock from CLOCK_MONOTONIC_RAW and its generation. The user
+// function is called without the registry lock, so a registration during the measurement is
+// detected and the measurement repeated. False if the clock is registered again every time.
+inline bool MeasureUserClockShift(int64_t& shift, uint64_t& generation) {
+  constexpr int kMaxAttempts = 3;
+  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+    const auto user_clock = ::utils::GetUserClock();
+    const int64_t measured =
+        MeasureClockCalibration(::utils::GetMonotonicRawTime, user_clock.function);
+    if (::utils::GetUserClock().generation == user_clock.generation) {
+      shift = measured;
+      generation = user_clock.generation;
+      return true;
+    }
+  }
+  return false;
+}
 
 enum class TimeSyncPointKind {
   kStreamerOpen,

@@ -1615,7 +1615,8 @@ uint64_t TestClock() { return utils::GetMonotonicRawTime() + test_clock_epoch.lo
 // Records the sync point as the profiling thread does, at host time 0
 TimeSyncPoint UserClockSyncPoint(uint64_t metric_time) {
   TimeSyncPoint point = SyncPoint(0, metric_time, 0);
-  EXPECT_TRUE(utils::MeasureUserClockShift(point.user_time_shift, point.user_clock_generation));
+  EXPECT_TRUE(
+      pti::metrics::MeasureUserClockShift(point.user_time_shift, point.user_clock_generation));
   return point;
 }
 
@@ -1675,7 +1676,7 @@ TEST(MetricsTimeSyncTest, UserClockShiftIsMeasuredForOneRegistration) {
   calls_until_reregistration = -1;
   int64_t shift = 0;
   uint64_t generation = 0;
-  EXPECT_FALSE(utils::MeasureUserClockShift(shift, generation));
+  EXPECT_FALSE(pti::metrics::MeasureUserClockShift(shift, generation));
   calls_until_reregistration = 0;
   utils::SetUserTimestampFunction(utils::GetRealTime);
 }

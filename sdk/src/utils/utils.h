@@ -42,7 +42,6 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <locale>
 #include <mutex>
 #include <random>
@@ -127,37 +126,6 @@ inline uint64_t GetRealTime() {
 #endif
 }
 
-inline int64_t ConversionFactorMonotonicRawToUnknownClock(
-    fptr_get_timestamp_unknown_clock user_provided_get_timestamp) {
-  uint64_t user_final = user_provided_get_timestamp();
-  uint64_t raw_final = GetMonotonicRawTime();
-  constexpr auto kNumberOfIterations = 50;
-  std::array<uint64_t, kNumberOfIterations> raw_start = {};
-  std::array<uint64_t, kNumberOfIterations> raw_end = {};
-  std::array<uint64_t, kNumberOfIterations> user = {};
-
-  int i_at_min = -1;
-  int64_t diff_min = (std::numeric_limits<int64_t>::max)();  // some big number
-  int64_t diff;
-
-  for (int i = 0; i < kNumberOfIterations; i++) {
-    raw_start[i] = GetMonotonicRawTime();
-    user[i] = user_provided_get_timestamp();
-    raw_end[i] = GetMonotonicRawTime();
-    diff = raw_end[i] - raw_start[i];
-    if (diff < diff_min) {
-      diff_min = diff;
-      i_at_min = i;
-    }
-  }
-
-  raw_final = (raw_start[i_at_min] + raw_end[i_at_min]) / 2;
-  user_final = user[i_at_min];
-
-  return (user_final > raw_final) ? static_cast<int64_t>(user_final - raw_final)
-                                  : -static_cast<int64_t>(raw_final - user_final);
-}
-
 inline uint64_t GetTime() { return GetMonotonicRawTime(); }
 
 // The host clock in which PTI reports timestamps to the user (set with
@@ -200,24 +168,6 @@ inline UserClock GetUserClock() {
   auto& registry = detail::GetUserClockRegistry();
   const std::lock_guard<std::mutex> lock(registry.mutex);
   return {registry.function.load(), registry.generation};
-}
-
-// Measures the shift of the user clock from CLOCK_MONOTONIC_RAW (see
-// ConversionFactorMonotonicRawToUnknownClock) and the generation of the clock it is for. The user
-// function is called without the registry lock, so a registration during the measurement is
-// detected and the measurement repeated. False if the clock is registered again every time.
-inline bool MeasureUserClockShift(int64_t& shift, uint64_t& generation) {
-  constexpr int kMaxAttempts = 3;
-  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-    const UserClock user_clock = GetUserClock();
-    const int64_t measured = ConversionFactorMonotonicRawToUnknownClock(user_clock.function);
-    if (GetUserClock().generation == user_clock.generation) {
-      shift = measured;
-      generation = user_clock.generation;
-      return true;
-    }
-  }
-  return false;
 }
 
 // if enable_logging is false, the logger is set to console and it is off

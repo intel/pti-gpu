@@ -995,15 +995,15 @@ target_link_libraries(view_record_test PUBLIC spdlog::spdlog Pti::pti_view GTest
 
 get_itt()
 
-add_executable(assert_exception_test assert_exception_test.cc)
+add_executable(clock_converter_test clock_converter_test.cc
+                                   "${PROJECT_SOURCE_DIR}/src/clock_converter.cc")
 
 target_include_directories(
-  assert_exception_test
+  clock_converter_test
   PUBLIC "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/include" "${PROJECT_SOURCE_DIR}/include"
          "${PROJECT_SOURCE_DIR}/src")
 
-target_link_libraries(assert_exception_test PUBLIC spdlog::spdlog
-  GTest::gtest_main LevelZero::headers)
+target_link_libraries(clock_converter_test PUBLIC spdlog::spdlog GTest::gtest_main)
 
 add_executable(subscribers_unit_test subscribers_unit_test.cc)
 
@@ -1118,9 +1118,9 @@ gtest_discover_tests(
   TEST_LIST VIEW_RECORD_TEST_LIST
   PROPERTIES LABELS "unit")
 gtest_discover_tests(
-  assert_exception_test
+  clock_converter_test
   DISCOVERY_TIMEOUT 60
-  TEST_LIST ASSERT_EXCEPTION_TEST_LIST
+  TEST_LIST CLOCK_CONVERTER_TEST_LIST
   PROPERTIES LABELS "unit")
 gtest_discover_tests(
   view_gpu_local_test

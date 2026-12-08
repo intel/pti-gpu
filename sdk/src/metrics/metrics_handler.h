@@ -759,7 +759,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
             static_cast<std::size_t>(status), static_cast<const void *>(desc.device_));
       }
       point.has_time = false;
-    } else if (!utils::MeasureUserClockShift(point.user_time_shift, point.user_clock_generation)) {
+    } else if (!pti::metrics::MeasureUserClockShift(point.user_time_shift,
+                                                    point.user_clock_generation)) {
       SPDLOG_DEBUG("The user clock is registered again during every measurement");
       point.has_time = false;
     }
