@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -267,7 +268,7 @@ TEST_F(BufferHandlerTest, Multithread_ConcurrentCreateBufferDifferentDevices) {
   buffer_manager_->RegisterDevice(device2_);
   buffer_manager_->RegisterDevice(device3_);
 
-  std::vector<pti_device_handle_t> devices = {device1_, device2_, device3_};
+  const std::array devices{device1_, device2_, device3_};
   std::vector<std::thread> threads;
   std::atomic<bool> start_flag{false};
   std::atomic<int> ready_count{0};
@@ -365,7 +366,7 @@ TEST_F(BufferHandlerTest, Multithread_RegisterFromDifferentThreads_IndexOrderSor
   // GetBuffer() indices follow device handle order regardless of which thread registered first
 
   constexpr int kNumThreads = 3;
-  std::vector<pti_device_handle_t> devices = {device1_, device2_, device3_};
+  const std::array devices{device1_, device2_, device3_};
 
   std::atomic<bool> start_flag{false};
   std::atomic<int> ready_count{0};
@@ -629,7 +630,9 @@ class ScopeDeviceLockTest : public ::testing::Test {
     device_a_ = reinterpret_cast<pti_device_handle_t>(0x1000);
     device_b_ = reinterpret_cast<pti_device_handle_t>(0x2000);
     device_c_ = reinterpret_cast<pti_device_handle_t>(0x3000);
-    InitDeviceSlots(handle_.get(), {device_a_, device_b_});
+    const std::array devices{device_a_, device_b_};
+    InitDeviceSlots(handle_.get(),
+                    std::vector<pti_device_handle_t>(devices.begin(), devices.end()));
     handle_->buffer_manager_ =
         std::make_unique<PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer>>();
     handle_->configured_buffer_size_ = kMinCollectionBufferSize;
@@ -792,7 +795,8 @@ TEST_F(ScopeDeviceLockTest, StoresOnOneDeviceAreSerializedAndKeepEveryRecord) {
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([this, t] {
       for (int i = 0; i < kRecordsPerThread; ++i) {
-        StoreKernelData(handle_.get(), device_a_, MakeRecord(1 + t * kRecordsPerThread + i));
+        StoreKernelData(handle_.get(), device_a_,
+                        MakeRecord(1 + static_cast<uint64_t>(t) * kRecordsPerThread + i));
       }
     });
   }
@@ -808,14 +812,16 @@ TEST_F(ScopeDeviceLockTest, StoresOnOneDeviceAreSerializedAndKeepEveryRecord) {
 
 TEST_F(ScopeDeviceLockTest, DeviceSlotsKeepTheirKeysAfterTheFirstConfigure) {
   ExpectSlotCounts("after init", 2);
-  for (pti_device_handle_t device : {device_a_, device_b_}) {
+  for (pti_device_handle_t device : std::array{device_a_, device_b_}) {
     EXPECT_EQ(handle_->query_profilers_.at(device), nullptr);
     EXPECT_EQ(handle_->metrics_group_handles_.at(device), nullptr);
     EXPECT_FALSE(handle_->failed_devices_.at(device));
   }
   auto* lock_a = &handle_->device_locks_.at(device_a_);
 
-  InitDeviceSlots(handle_.get(), {device_a_, device_b_, device_c_});
+  const std::array all_devices{device_a_, device_b_, device_c_};
+  InitDeviceSlots(handle_.get(),
+                  std::vector<pti_device_handle_t>(all_devices.begin(), all_devices.end()));
   ExpectSlotCounts("after a second init", 2);
   EXPECT_EQ(&handle_->device_locks_.at(device_a_), lock_a);
 

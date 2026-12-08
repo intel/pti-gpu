@@ -461,8 +461,8 @@ void ProcessViewBufferWithOverhead(unsigned char* buf, std::size_t /*buf_size*/,
 }
 
 static std::size_t SizeOfLargestViewRecord() {
-  return (std::max)({sizeof(pti_view_record_overhead), sizeof(pti_view_record_kernel),
-                     sizeof(pti_view_record_memory_copy), sizeof(pti_view_record_api)});
+  return (std::max)((std::max)(sizeof(pti_view_record_overhead), sizeof(pti_view_record_kernel)),
+                    (std::max)(sizeof(pti_view_record_memory_copy), sizeof(pti_view_record_api)));
 }
 
 void ProvideBufferWithOverhead(unsigned char** buf, std::size_t* buf_size) {
@@ -541,6 +541,13 @@ struct MetricConfigTestParam {
         device_type(std::move(dev_type)) {}
 };
 
+template <typename... Names>
+std::vector<std::string> MetricNames(Names... names) {
+  std::vector<std::string> list;
+  (list.emplace_back(names), ...);
+  return list;
+}
+
 void PrintTo(const MetricConfigTestParam& param, std::ostream* os) {
   *os << param.test_description;
 }
@@ -597,31 +604,35 @@ TEST_P(GemmMetricsScopeConfigureTest, ScopeConfigureWithVariousMetrics) {
 INSTANTIATE_TEST_SUITE_P(
     Configuration, GemmMetricsScopeConfigureTest,
     ::testing::Values(
-        MetricConfigTestParam({"InvalidMetricName"}, {PTI_ERROR_METRICS_SCOPE_METRIC_NOT_FOUND},
+        MetricConfigTestParam(MetricNames("InvalidMetricName"),
+                              {PTI_ERROR_METRICS_SCOPE_METRIC_NOT_FOUND},
                               "Single invalid metric name"),
-        MetricConfigTestParam({"InvalidMetric1", "InvalidMetric2"},
+        MetricConfigTestParam(MetricNames("InvalidMetric1", "InvalidMetric2"),
                               {PTI_ERROR_METRICS_SCOPE_METRIC_NOT_FOUND},
                               "Multiple invalid metric names"),
-        MetricConfigTestParam({"SYSMEM_BYTE_READ", "SLM_BYTE_READ", "LOAD_STORE_CACHE_BYTE_WRITE"},
+        MetricConfigTestParam(MetricNames("SYSMEM_BYTE_READ", "SLM_BYTE_READ",
+                                          "LOAD_STORE_CACHE_BYTE_WRITE"),
                               {PTI_ERROR_METRICS_SCOPE_NOT_A_SINGLE_GROUP},
                               "Metrics from different groups PVC", "PVC"),
-        MetricConfigTestParam({"RENDER_CACHE_HIT", "COMPRESSOR_INPUT", "URB_READ"},
+        MetricConfigTestParam(MetricNames("RENDER_CACHE_HIT", "COMPRESSOR_INPUT", "URB_READ"),
                               {PTI_ERROR_METRICS_SCOPE_NOT_A_SINGLE_GROUP},
                               "Metrics from different groups BMG", "BMG"),
-        MetricConfigTestParam({"GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz",
-                               "XVE_INST_EXECUTED_ALU0_ALL_UTILIZATION", "XVE_ACTIVE", "XVE_STALL"},
+        MetricConfigTestParam(MetricNames("GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz",
+                                          "XVE_INST_EXECUTED_ALU0_ALL_UTILIZATION", "XVE_ACTIVE",
+                                          "XVE_STALL"),
                               {PTI_SUCCESS}, "Valid metrics from ComputeBasic group"),
-        MetricConfigTestParam({"GpuTime"}, {PTI_SUCCESS}, "Single valid metric"),
-        MetricConfigTestParam({"GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz", "Counter5"},
+        MetricConfigTestParam(MetricNames("GpuTime"), {PTI_SUCCESS}, "Single valid metric"),
+        MetricConfigTestParam(MetricNames("GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz",
+                                          "Counter5"),
                               {PTI_SUCCESS}, "Valid metrics from TestOa group PVC", "PVC"),
-        MetricConfigTestParam({"GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz",
-                               "TEST_EVENT1_CYCLES_AVERAGE"},
+        MetricConfigTestParam(MetricNames("GpuTime", "GpuCoreClocks", "AvgGpuCoreFrequencyMHz",
+                                          "TEST_EVENT1_CYCLES_AVERAGE"),
                               {PTI_SUCCESS}, "Valid metrics from TestOa group BMG", "BMG"),
-        MetricConfigTestParam({"GpuTime", "InvalidMetric"},
+        MetricConfigTestParam(MetricNames("GpuTime", "InvalidMetric"),
                               {PTI_ERROR_METRICS_SCOPE_METRIC_NOT_FOUND},
                               "Mix of valid and invalid metrics"),
-        MetricConfigTestParam({""}, {PTI_ERROR_BAD_ARGUMENT}, "Empty metric name"),
-        MetricConfigTestParam({"gputime", "gpuCoreclocks"},
+        MetricConfigTestParam(MetricNames(""), {PTI_ERROR_BAD_ARGUMENT}, "Empty metric name"),
+        MetricConfigTestParam(MetricNames("gputime", "gpuCoreclocks"),
                               {PTI_ERROR_METRICS_SCOPE_METRIC_NOT_FOUND}, "Case sensitivity test")),
     [](const ::testing::TestParamInfo<MetricConfigTestParam>& info) {
       std::string name = info.param.test_description;
@@ -2600,7 +2611,9 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceMultiThreadedConcurren
   pti_scope_collection_handle_t handle = nullptr;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
-  std::vector<pti_device_handle_t> device_handles = {devices.at(0)._handle, devices.at(1)._handle};
+  std::vector<pti_device_handle_t> device_handles;
+  device_handles.push_back(devices.at(0)._handle);
+  device_handles.push_back(devices.at(1)._handle);
   auto kMetricNames = std::array{"GpuTime", "GpuCoreClocks"};
   const auto metric_count = static_cast<uint32_t>(kMetricNames.size());
 
@@ -2638,7 +2651,7 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceKernelOnlyOnOneDevice)
   pti_scope_collection_handle_t handle = nullptr;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
-  std::vector<pti_device_handle_t> device_handles = {devices.at(0)._handle, devices.at(1)._handle};
+  std::array device_handles{devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
 
   CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
@@ -2677,7 +2690,7 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceRingWrapsBothDevices) 
   pti_scope_collection_handle_t handle = nullptr;
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
-  std::vector<pti_device_handle_t> device_handles = {devices.at(0)._handle, devices.at(1)._handle};
+  std::array device_handles{devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
 
   CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, device_handles.data(), 2, kMetricNames.data(),
@@ -2752,7 +2765,7 @@ TEST_F(GemmMetricsScopeMultiDeviceFixtureTest, MultiDeviceReconfigureAfterStop) 
   ASSERT_EQ(PTI_SUCCESS, ptiMetricsScopeEnable(&handle));
 
   // Cycle 1: 2 devices, no GPU work submitted.
-  std::vector<pti_device_handle_t> two_devices = {devices.at(0)._handle, devices.at(1)._handle};
+  std::array two_devices{devices.at(0)._handle, devices.at(1)._handle};
   auto kMetricNames = std::array{"GpuTime"};
   CONFIGURE_OR_SKIP_IF_NON_UNIFORM(handle, two_devices.data(), 2, kMetricNames.data(),
                                    static_cast<uint32_t>(kMetricNames.size()));
@@ -2932,6 +2945,10 @@ class GemmMetricsScopeRingTest : public GemmMetricsScopeFixtureTest {
   // derived from the record size this GPU reports
   void KernelsOverflowingMinimumBuffer(unsigned* kernels, size_t* record_size) {
     ASSERT_NO_FATAL_FAILURE(MeasureRecordSize(record_size));
+    // Guards the divide by zero
+    if (*record_size == 0) {
+      FAIL() << "Measured a zero record size";
+    }
     *kernels = static_cast<unsigned>(kMinBufferSize / *record_size) + 2;
   }
 

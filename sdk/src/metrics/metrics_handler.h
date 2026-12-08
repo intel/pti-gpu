@@ -190,37 +190,37 @@ class PtiMetricsProfiler {
   }
 
   virtual ~PtiMetricsProfiler() {
-    metric_contexts_.clear();
-
-    // Stopping runaway collections in case stop was not called
-    for (auto it = device_descriptors_.begin(); it != device_descriptors_.end(); ++it) {
-      // close the data file
-      it->second->metric_file_stream_.close();
-
-      if (it->second->parent_device_ != nullptr) {
-        // subdevice
-        continue;
-      }
-      if (it->second->profiling_state_ != ptiMetricProfilerState::PROFILER_DISABLED) {
-        SPDLOG_DEBUG("Stopping runaway metrics collection");
-        it->second->profiling_state_.store(ptiMetricProfilerState::PROFILER_DISABLED,
-                                           std::memory_order_release);
-
-        cv_pause_.notify_one();
-        // A query profiler has no profiling thread
-        if (it->second->profiling_thread_ && it->second->profiling_thread_->joinable()) {
-          it->second->profiling_thread_->join();
-        }
-        it->second->profiling_thread_.reset();
-        it->second->metric_file_stream_.close();
-      }
-    }
-    device_descriptors_.clear();
-    user_logger_.reset();
     try {
+      metric_contexts_.clear();
+
+      // Stopping runaway collections in case stop was not called
+      for (auto it = device_descriptors_.begin(); it != device_descriptors_.end(); ++it) {
+        // close the data file
+        it->second->metric_file_stream_.close();
+
+        if (it->second->parent_device_ != nullptr) {
+          // subdevice
+          continue;
+        }
+        if (it->second->profiling_state_ != ptiMetricProfilerState::PROFILER_DISABLED) {
+          SPDLOG_DEBUG("Stopping runaway metrics collection");
+          it->second->profiling_state_.store(ptiMetricProfilerState::PROFILER_DISABLED,
+                                             std::memory_order_release);
+
+          cv_pause_.notify_one();
+          // A query profiler has no profiling thread
+          if (it->second->profiling_thread_ && it->second->profiling_thread_->joinable()) {
+            it->second->profiling_thread_->join();
+          }
+          it->second->profiling_thread_.reset();
+          it->second->metric_file_stream_.close();
+        }
+      }
+      device_descriptors_.clear();
+      user_logger_.reset();
       pti::utils::filesystem::remove_all(data_dir_name_);
     } catch (...) {
-      SPDLOG_DEBUG("Failed to delete temporary data directory: {:s} ", data_dir_name_);
+      // A destructor must not throw
     }
   }
 
@@ -1774,9 +1774,6 @@ class PtiMetricsCollectorHandler {
 
   ~PtiMetricsCollectorHandler() {
     devices_.clear();
-    for (auto it : metric_groups_) {
-      it.second.clear();
-    }
     metric_groups_.clear();
     stream_metrics_profilers_.clear();
     query_metrics_profilers_.clear();

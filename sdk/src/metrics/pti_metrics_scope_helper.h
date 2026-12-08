@@ -117,10 +117,8 @@ struct _pti_scope_collection_handle_t {
       query_profilers_.clear();
 
       SPDLOG_TRACE("Scope metrics collection handle destroyed");
-    } catch (const std::exception& e) {
-      SPDLOG_DEBUG("Exception during scope handle destruction: {}", e.what());
     } catch (...) {
-      SPDLOG_DEBUG("Unknown exception during scope handle destruction");
+      // A destructor must not throw
     }
   }
 };
@@ -190,10 +188,8 @@ struct ScopeRetiredProfilers {
           SPDLOG_WARN("Failed to stop a reconfigured profiler: {}",
                       ptiResultTypeToString(stop_result));
         }
-      } catch (const std::exception& e) {
-        SPDLOG_DEBUG("Exception stopping a reconfigured profiler: {}", e.what());
       } catch (...) {
-        SPDLOG_DEBUG("Unknown exception stopping a reconfigured profiler");
+        // A destructor must not throw
       }
     }
   }

@@ -452,7 +452,11 @@ pti_result ptiMetricsScopeStartCollection(pti_scope_collection_handle_t scope_co
       bool keep = false;
       ~SubscriptionGuard() {
         if (!keep && handle->callback_subscriber_ != 0) {
-          ptiCallbackUnsubscribe(handle->callback_subscriber_);
+          try {
+            ptiCallbackUnsubscribe(handle->callback_subscriber_);
+          } catch (...) {
+            // The API's error logging can throw; a destructor must not throw
+          }
           handle->callback_subscriber_ = 0;
         }
       }

@@ -27,6 +27,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -119,6 +120,7 @@ static void Compute(sycl::queue &queue, const std::vector<float> &a, const std::
 
 const unsigned max_size = 8192;
 const unsigned min_size = 32;
+const unsigned max_repeat = 10000;
 
 void Usage(const char *name) {
   std::cout << " Calculating floating point matrix multiply on selected GPU(s).\n"
@@ -218,164 +220,176 @@ static ParsedDeviceIndices ParseDeviceIndices(const std::string &csv, size_t num
 }  // namespace
 
 int main(int argc, char *argv[]) {
-  std::cout << "PTI Metrics Scope Example\n";
-
-  unsigned size = 1024;
-  unsigned repeat_count = 1;
-  std::string devices_arg = "auto";
-  std::string workload_arg;  // empty = inherit from devices_arg
-
   try {
-    for (int i = 1; i < argc; i++) {
-      if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-        Usage(argv[0]);
-        return EXIT_SUCCESS;
-      } else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--size") == 0) {
-        i++;
-        auto temp = std::stoul(argv[i]);
-        size = (temp < min_size) ? min_size : (temp > max_size) ? max_size : temp;
-      } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--repeat") == 0) {
-        i++;
-        repeat_count = std::stoul(argv[i]);
-      } else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--devices") == 0) {
-        i++;
-        devices_arg = argv[i];
-      } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--workload") == 0) {
-        i++;
-        workload_arg = argv[i];
-      } else {
-        std::cerr << "Error: Unknown option: " << argv[i] << '\n';
+    std::cout << "PTI Metrics Scope Example\n";
+
+    unsigned size = 1024;
+    unsigned repeat_count = 1;
+    std::string devices_arg = "auto";
+    std::string workload_arg;  // empty = inherit from devices_arg
+
+    try {
+      for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+          Usage(argv[0]);
+          return EXIT_SUCCESS;
+        } else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--size") == 0) {
+          i++;
+          auto temp = std::stoul(argv[i]);
+          size = (temp < min_size) ? min_size : (temp > max_size) ? max_size : temp;
+        } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--repeat") == 0) {
+          i++;
+          auto temp = std::stoul(argv[i]);
+          repeat_count = (temp < 1) ? 1 : (temp > max_repeat) ? max_repeat : temp;
+        } else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--devices") == 0) {
+          i++;
+          devices_arg = argv[i];
+        } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--workload") == 0) {
+          i++;
+          workload_arg = argv[i];
+        } else {
+          std::cerr << "Error: Unknown option: " << argv[i] << '\n';
+          Usage(argv[0]);
+          return EXIT_FAILURE;
+        }
+      }
+    } catch (...) {
+      std::cerr << "Error: Failed to parse command line arguments\n";
+      Usage(argv[0]);
+      return EXIT_FAILURE;
+    }
+
+    if (workload_arg.empty()) {
+      workload_arg = devices_arg;
+    }
+
+    // Enumerate available L0 GPUs first so we can validate --devices indices.
+    std::vector<sycl::device> all_sycl_devices = EnumerateLevelZeroGpuDevices();
+    if (all_sycl_devices.empty()) {
+      std::cerr << "Error: No level_zero GPU devices found.\n";
+      return EXIT_FAILURE;
+    }
+
+    // Resolve --devices into pti_handles passed to StartProfiling.
+    std::vector<pti_device_handle_t> pti_handles;
+    const bool profile_auto = (devices_arg == "auto");
+    if (!profile_auto) {
+      ParsedDeviceIndices parsed = ParseDeviceIndices(devices_arg, all_sycl_devices.size());
+      if (!parsed.error.empty()) {
+        std::cerr << "Error: " << parsed.error << '\n';
         Usage(argv[0]);
         return EXIT_FAILURE;
       }
-    }
-  } catch (...) {
-    std::cerr << "Error: Failed to parse command line arguments\n";
-    Usage(argv[0]);
-    return EXIT_FAILURE;
-  }
-
-  if (workload_arg.empty()) {
-    workload_arg = devices_arg;
-  }
-
-  // Enumerate available L0 GPUs first so we can validate --devices indices.
-  std::vector<sycl::device> all_sycl_devices = EnumerateLevelZeroGpuDevices();
-  if (all_sycl_devices.empty()) {
-    std::cerr << "Error: No level_zero GPU devices found.\n";
-    return EXIT_FAILURE;
-  }
-
-  // Resolve --devices into pti_handles passed to StartProfiling.
-  std::vector<pti_device_handle_t> pti_handles;
-  const bool profile_auto = (devices_arg == "auto");
-  if (!profile_auto) {
-    ParsedDeviceIndices parsed = ParseDeviceIndices(devices_arg, all_sycl_devices.size());
-    if (!parsed.error.empty()) {
-      std::cerr << "Error: " << parsed.error << '\n';
-      Usage(argv[0]);
-      return EXIT_FAILURE;
-    }
-    pti_handles.reserve(parsed.indices.size());
-    for (unsigned idx : parsed.indices) {
-      auto *pti_handle = GetPtiHandleFromSyclDevice(all_sycl_devices[idx]);
-      if (pti_handle) {
-        pti_handles.push_back(pti_handle);
+      pti_handles.reserve(parsed.indices.size());
+      for (unsigned idx : parsed.indices) {
+        auto *pti_handle = GetPtiHandleFromSyclDevice(all_sycl_devices[idx]);
+        if (pti_handle) {
+          pti_handles.push_back(pti_handle);
+        }
+      }
+      if (pti_handles.empty()) {
+        std::cerr << "Error: No valid device handles found for --devices=" << devices_arg << '\n';
+        return EXIT_FAILURE;
       }
     }
-    if (pti_handles.empty()) {
-      std::cerr << "Error: No valid device handles found for --devices=" << devices_arg << '\n';
-      return EXIT_FAILURE;
+
+    // Resolve --workload into the SYCL device set the GEMM loop runs on.
+    std::vector<sycl::device> workload_sycl_devices;
+    const bool workload_auto = (workload_arg == "auto");
+    if (workload_auto) {
+      workload_sycl_devices = all_sycl_devices;
+    } else {
+      ParsedDeviceIndices parsed = ParseDeviceIndices(workload_arg, all_sycl_devices.size());
+      if (!parsed.error.empty()) {
+        std::cerr << "Error: " << parsed.error << '\n';
+        Usage(argv[0]);
+        return EXIT_FAILURE;
+      }
+      workload_sycl_devices.reserve(parsed.indices.size());
+      for (unsigned idx : parsed.indices) {
+        workload_sycl_devices.push_back(all_sycl_devices[idx]);
+      }
     }
-  }
 
-  // Resolve --workload into the SYCL device set the GEMM loop runs on.
-  std::vector<sycl::device> workload_sycl_devices;
-  const bool workload_auto = (workload_arg == "auto");
-  if (workload_auto) {
-    workload_sycl_devices = all_sycl_devices;
-  } else {
-    ParsedDeviceIndices parsed = ParseDeviceIndices(workload_arg, all_sycl_devices.size());
-    if (!parsed.error.empty()) {
-      std::cerr << "Error: " << parsed.error << '\n';
-      Usage(argv[0]);
-      return EXIT_FAILURE;
-    }
-    workload_sycl_devices.reserve(parsed.indices.size());
-    for (unsigned idx : parsed.indices) {
-      workload_sycl_devices.push_back(all_sycl_devices[idx]);
-    }
-  }
-
-  std::cout << "[PTI_MP] gpu_count=" << all_sycl_devices.size() << '\n';
-  for (size_t i = 0; i < workload_sycl_devices.size(); ++i) {
-    std::cout << "[PTI_MP] workload_device_handle[" << i
-              << "]=" << GetPtiHandleFromSyclDevice(workload_sycl_devices[i]) << '\n';
-  }
-  std::cout << "Discovered " << all_sycl_devices.size() << " GPU device(s):\n";
-  for (size_t i = 0; i < all_sycl_devices.size(); ++i) {
-    std::cout << "  [" << i << "] " << all_sycl_devices[i].get_info<sycl::info::device::name>()
-              << "\n";
-  }
-  std::cout << (profile_auto ? "Auto-detect mode: profiling all available devices.\n"
-                             : "Explicit mode: profiling " + std::to_string(pti_handles.size()) +
-                                   " selected device(s).\n");
-  std::cout << (workload_auto ? "Workload: GEMM on every available GPU.\n"
-                              : "Workload: GEMM on " +
-                                    std::to_string(workload_sycl_devices.size()) + " device(s).\n");
-
-  int exit_code = EXIT_SUCCESS;
-  StartProfiling(pti_handles);
-
-  uint64_t collection_start_wall_ns = WallClockNs();
-  std::cout << "[PTI_MP] collection_window_start_ns=" << collection_start_wall_ns << '\n';
-  std::cout.flush();
-
-  std::cout << "Running GEMM workload on selected GPU(s)...\n";
-  std::cout << "DPC++ Matrix Multiplication (matrix size: " << size << " x " << size << ", repeats "
-            << repeat_count << " times per device)\n";
-
-  std::vector<float> a(size * size, A_VALUE);
-  std::vector<float> b(size * size, B_VALUE);
-  std::vector<float> c(size * size, 0.0f);
-
-  sycl::property_list prop_list{sycl::property::queue::in_order()};
-
-  try {
-    auto start = std::chrono::steady_clock::now();
-    float expected_result = A_VALUE * B_VALUE * size;
+    std::cout << "[PTI_MP] gpu_count=" << all_sycl_devices.size() << '\n';
     for (size_t i = 0; i < workload_sycl_devices.size(); ++i) {
-      std::cout << "\n--- Running GEMM on device [" << i
-                << "]: " << workload_sycl_devices[i].get_info<sycl::info::device::name>()
-                << " ---\n";
-      sycl::queue queue(workload_sycl_devices[i], sycl::async_handler{}, prop_list);
-      std::fill(c.begin(), c.end(), 0.0f);
-      Compute(queue, a, b, c, size, repeat_count, expected_result);
+      std::cout << "[PTI_MP] workload_device_handle[" << i
+                << "]=" << GetPtiHandleFromSyclDevice(workload_sycl_devices[i]) << '\n';
     }
-    auto end = std::chrono::steady_clock::now();
-    std::chrono::duration<float> time = end - start;
-    std::cout << "Total execution time across all devices: " << time.count() << " sec" << std::endl;
+    std::cout << "Discovered " << all_sycl_devices.size() << " GPU device(s):\n";
+    for (size_t i = 0; i < all_sycl_devices.size(); ++i) {
+      std::cout << "  [" << i << "] " << all_sycl_devices[i].get_info<sycl::info::device::name>()
+                << "\n";
+    }
+    std::cout << (profile_auto ? "Auto-detect mode: profiling all available devices.\n"
+                               : "Explicit mode: profiling " + std::to_string(pti_handles.size()) +
+                                     " selected device(s).\n");
+    std::cout << (workload_auto
+                      ? "Workload: GEMM on every available GPU.\n"
+                      : "Workload: GEMM on " + std::to_string(workload_sycl_devices.size()) +
+                            " device(s).\n");
 
-  } catch (const sycl::exception &e) {
-    std::cerr << "Error: Exception while executing SYCL " << e.what() << '\n';
-    std::cerr << "\tError code: " << e.code().value() << "\n\tCategory: " << e.category().name()
-              << "\n\tMessage: " << e.code().message() << '\n';
-    exit_code = EXIT_FAILURE;
+    int exit_code = EXIT_SUCCESS;
+    StartProfiling(pti_handles);
+
+    uint64_t collection_start_wall_ns = WallClockNs();
+    std::cout << "[PTI_MP] collection_window_start_ns=" << collection_start_wall_ns << '\n';
+    std::cout.flush();
+
+    std::cout << "Running GEMM workload on selected GPU(s)...\n";
+    std::cout << "DPC++ Matrix Multiplication (matrix size: " << size << " x " << size
+              << ", repeats " << repeat_count << " times per device)\n";
+
+    std::vector<float> a(size * size, A_VALUE);
+    std::vector<float> b(size * size, B_VALUE);
+    std::vector<float> c(size * size, 0.0f);
+
+    sycl::property_list prop_list{sycl::property::queue::in_order()};
+
+    try {
+      auto start = std::chrono::steady_clock::now();
+      float expected_result = A_VALUE * B_VALUE * size;
+      for (size_t i = 0; i < workload_sycl_devices.size(); ++i) {
+        std::cout << "\n--- Running GEMM on device [" << i
+                  << "]: " << workload_sycl_devices[i].get_info<sycl::info::device::name>()
+                  << " ---\n";
+        sycl::queue queue(workload_sycl_devices[i], sycl::async_handler{}, prop_list);
+        std::fill(c.begin(), c.end(), 0.0f);
+        Compute(queue, a, b, c, size, repeat_count, expected_result);
+      }
+      auto end = std::chrono::steady_clock::now();
+      std::chrono::duration<float> time = end - start;
+      std::cout << "Total execution time across all devices: " << time.count() << " sec"
+                << std::endl;
+
+    } catch (const sycl::exception &e) {
+      std::cerr << "Error: Exception while executing SYCL " << e.what() << '\n';
+      std::cerr << "\tError code: " << e.code().value() << "\n\tCategory: " << e.category().name()
+                << "\n\tMessage: " << e.code().message() << '\n';
+      exit_code = EXIT_FAILURE;
+    } catch (const std::exception &e) {
+      std::cerr << "Error: Exception caught " << e.what() << '\n';
+      exit_code = EXIT_FAILURE;
+    } catch (...) {
+      std::cerr << "Error: Unknown exception caught." << '\n';
+      exit_code = EXIT_FAILURE;
+    }
+
+    std::cout << "GPU workload completed\n";
+
+    uint64_t collection_stop_wall_ns = WallClockNs();
+    std::cout << "[PTI_MP] collection_window_stop_ns=" << collection_stop_wall_ns << '\n';
+    std::cout.flush();
+
+    StopProfiling();
+
+    return exit_code;
   } catch (const std::exception &e) {
-    std::cerr << "Error: Exception caught " << e.what() << '\n';
-    exit_code = EXIT_FAILURE;
+    // stdio, not iostream: MSVC's operator<< can rethrow out of main
+    std::fprintf(stderr, "Error: %s\n", e.what());
+    return EXIT_FAILURE;
   } catch (...) {
-    std::cerr << "Error: Unknown exception caught." << '\n';
-    exit_code = EXIT_FAILURE;
+    std::fprintf(stderr, "Error: unknown exception\n");
+    return EXIT_FAILURE;
   }
-
-  std::cout << "GPU workload completed\n";
-
-  uint64_t collection_stop_wall_ns = WallClockNs();
-  std::cout << "[PTI_MP] collection_window_stop_ns=" << collection_stop_wall_ns << '\n';
-  std::cout.flush();
-
-  StopProfiling();
-
-  return exit_code;
 }

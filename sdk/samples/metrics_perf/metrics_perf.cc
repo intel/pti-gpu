@@ -505,197 +505,209 @@ void Usage(const char* name) {
 }
 
 int main(int argc, char* argv[]) {
-  int exit_code = EXIT_SUCCESS;
-  unsigned repeat_count = kNumIterations;
-  unsigned size = kDefaultMatrixSize;
-  bool list_metrics_only = false;
-
   try {
-    for (int i = 1; i < argc; i++) {
-      if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--size") == 0) {
-        i++;
-        auto temp = std::stoul(argv[i]);
-        size = (temp < kMinSize) ? kMinSize : (temp > kMaxSize) ? kMaxSize : temp;
-      } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--repeat") == 0) {
-        i++;
-        auto temp = std::stoul(argv[i]);
-        repeat_count = (temp < 1) ? 1 : temp;
-      } else if (strcmp(argv[i], "--list-metrics") == 0) {
-        list_metrics_only = true;
+    int exit_code = EXIT_SUCCESS;
+    unsigned repeat_count = kNumIterations;
+    unsigned size = kDefaultMatrixSize;
+    bool list_metrics_only = false;
+
+    try {
+      for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--size") == 0) {
+          i++;
+          auto temp = std::stoul(argv[i]);
+          size = (temp < kMinSize) ? kMinSize : (temp > kMaxSize) ? kMaxSize : temp;
+        } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--repeat") == 0) {
+          i++;
+          auto temp = std::stoul(argv[i]);
+          repeat_count = (temp < 1) ? 1 : temp;
+        } else if (strcmp(argv[i], "--list-metrics") == 0) {
+          list_metrics_only = true;
+        } else {
+          Usage(argv[0]);
+          return EXIT_SUCCESS;
+        }
+      }
+    } catch (...) {
+      Usage(argv[0]);
+      return EXIT_FAILURE;
+    }
+
+    if (!list_metrics_only) {
+      std::cout << "=== PTI Metrics API Overhead Test ===" << std::endl;
+      std::cout << "Matrix size: " << size << "x" << size << std::endl;
+      std::cout << "Iterations: " << repeat_count << std::endl;
+      std::cout << std::endl;
+    }
+
+    // Destroyed when main() returns, while the GPU driver is still loaded (see MetricsEnableGuard).
+    MetricsEnableGuard metrics_enable_guard;
+    if (!InitializeTest(metrics_enable_guard)) {
+      return EXIT_FAILURE;
+    }
+
+    // If user just wants to list metrics, do that and exit
+    if (list_metrics_only) {
+      PrintAllMetrics();
+      return EXIT_SUCCESS;
+    }
+
+    try {
+      std::vector<sycl::device> sycl_devices;
+      std::vector<sycl::queue> queues;
+
+      auto all_devices = sycl::device::get_devices(sycl::info::device_type::gpu);
+      if (all_devices.empty()) {
+        std::cerr << "ERROR: No GPU devices found" << std::endl;
+        return EXIT_FAILURE;
+      }
+
+      size_t num_queues =
+          (std::min)((std::min)(all_devices.size(), g_devices.size()), static_cast<size_t>(2));
+      sycl::property_list prop_list{sycl::property::queue::in_order()};
+
+      for (size_t i = 0; i < num_queues; ++i) {
+        sycl_devices.push_back(all_devices[i]);
+        queues.emplace_back(all_devices[i], sycl::async_handler{}, prop_list);
+        std::cout << "Queue " << i
+                  << " created on device: " << all_devices[i].get_info<sycl::info::device::name>()
+                  << std::endl;
+      }
+
+      if (queues.size() < 2) {
+        std::cout << "Warning: Only " << queues.size() << " device(s) available for testing"
+                  << std::endl;
+      }
+
+      std::cout << "Device verification:" << std::endl;
+      for (size_t i = 0; i < queues.size(); ++i) {
+        auto device = queues[i].get_device();
+
+        try {
+          auto ze_device = sycl::get_native<sycl::backend::ext_oneapi_level_zero>(device);
+
+          std::cout << "Queue[" << i << "] native device handle: " << ze_device << std::endl;
+        } catch (...) {
+          std::cout << "Queue[" << i << "] - Could not get native handle" << std::endl;
+        }
+      }
+
+      for (size_t i = 0; i < g_devices.size(); ++i) {
+        std::cout << "g_devices[" << i << "]._handle: " << g_devices[i]._handle << std::endl;
+        std::cout << "g_devices[" << i << "] UUID: ";
+        for (size_t j = 0; j < PTI_MAX_DEVICE_UUID_SIZE; ++j) {
+          std::cout << std::hex << std::setw(2) << std::setfill('0')
+                    << static_cast<unsigned int>(g_devices[i]._uuid[j]);
+        }
+        std::cout << std::dec << std::setfill(' ') << std::endl;
+      }
+
+      std::cout << std::endl;
+
+      pti_device_handle_t device_handle = g_devices[0]._handle;
+      pti_metrics_group_handle_t metrics_group_handle =
+          FindSuitableMetricGroup(g_device_metric_groups[0]);
+
+      if (metrics_group_handle == nullptr) {
+        std::cerr << "ERROR: No suitable metric group found" << std::endl;
+        return EXIT_FAILURE;
+      }
+
+      std::cout << "Running tests..." << std::endl;
+
+      sycl::queue& primary_queue = queues[0];
+
+      // 1. Single thread baseline (no profiling)
+      std::cout << "=== Running Single thread baseline (no profiling) ===" << std::endl;
+      auto single_baseline_time = RunBaselineTest(primary_queue, repeat_count, size);
+      double single_baseline_throughput =
+          static_cast<double>(repeat_count) / single_baseline_time.count();
+
+      // 2. Single thread with profiling
+      std::cout << "=== Running Single thread with PTI Metrics profiling ===" << std::endl;
+      auto single_profiling_time = RunSingleThreadedProfilingTest(
+          device_handle, metrics_group_handle, primary_queue, repeat_count, size);
+      double single_profiling_throughput =
+          static_cast<double>(repeat_count) / single_profiling_time.count();
+
+      // Calculate overheads
+      double single_overhead_pct = ((single_profiling_time.count() - single_baseline_time.count()) /
+                                    single_baseline_time.count()) *
+                                   100.0;
+
+      double multi_baseline_throughput = 0.0;
+      double multi_profiling_throughput = 0.0;
+      double multi_overhead_pct = 0.0;
+      std::chrono::duration<double> multi_baseline_time{};
+      std::chrono::duration<double> multi_profiling_time{};
+
+      // Only run multi-threaded tests if we have multiple devices/queues
+      if (queues.size() >= 2 && g_devices.size() >= 2) {
+        // 3. Multi-threaded baseline (no profiling)
+        std::cout << "=== Running Multiple thread baseline (no profiling) ===" << std::endl;
+        multi_baseline_time = RunMultiThreadedTest(queues, repeat_count, size);
+        multi_baseline_throughput = (2.0 * repeat_count) / multi_baseline_time.count();
+
+        // 4. Multi-threaded with profiling
+        std::vector<pti_device_handle_t> device_handles;
+        std::vector<pti_metrics_group_handle_t> group_handles;
+
+        for (size_t i = 0; i < 2; ++i) {
+          device_handles.push_back(g_devices[i]._handle);
+          group_handles.push_back(FindSuitableMetricGroup(g_device_metric_groups[i]));
+        }
+
+        std::cout << "=== Running Multiple thread with PTI Metrics profiling ===" << std::endl;
+        multi_profiling_time = RunMultiThreadedProfilingTest(device_handles, group_handles, queues,
+                                                             repeat_count, size);
+        multi_profiling_throughput = (2.0 * repeat_count) / multi_profiling_time.count();
+
+        multi_overhead_pct = ((multi_profiling_time.count() - multi_baseline_time.count()) /
+                              multi_baseline_time.count()) *
+                             100.0;
+
       } else {
-        Usage(argv[0]);
-        return EXIT_SUCCESS;
+        std::cout << "Less than 2 devices, skipping multiple device tests..." << std::endl;
       }
-    }
-  } catch (...) {
-    Usage(argv[0]);
-    return EXIT_FAILURE;
-  }
 
-  if (!list_metrics_only) {
-    std::cout << "=== PTI Metrics API Overhead Test ===" << std::endl;
-    std::cout << "Matrix size: " << size << "x" << size << std::endl;
-    std::cout << "Iterations: " << repeat_count << std::endl;
-    std::cout << std::endl;
-  }
+      std::cout << std::endl;
 
-  // Destroyed when main() returns, while the GPU driver is still loaded (see MetricsEnableGuard).
-  MetricsEnableGuard metrics_enable_guard;
-  if (!InitializeTest(metrics_enable_guard)) {
-    return EXIT_FAILURE;
-  }
+      const auto default_precision = std::cout.precision();
+      std::cout << "=== RESULTS ===" << std::endl;
+      std::cout << std::fixed << std::setprecision(2);
 
-  // If user just wants to list metrics, do that and exit
-  if (list_metrics_only) {
-    PrintAllMetrics();
-    return EXIT_SUCCESS;
-  }
+      std::cout << "1 thread baseline (no profiling):  " << single_baseline_throughput
+                << " kernels/sec" << std::endl;
+      std::cout << "1 thread with profiling:           " << single_profiling_throughput
+                << " kernels/sec" << std::endl;
+      if (g_devices.size() >= 2) {
+        std::cout << "2 threads baseline (no profiling): " << multi_baseline_throughput
+                  << " kernels/sec" << std::endl;
+        std::cout << "2 threads with profiling:          " << multi_profiling_throughput
+                  << " kernels/sec" << std::endl;
+      }
 
-  try {
-    std::vector<sycl::device> sycl_devices;
-    std::vector<sycl::queue> queues;
+      std::cout << std::endl;
+      std::cout << "=== OVERHEAD ===" << std::endl;
+      std::cout << "Single-threaded profiling overhead: " << single_overhead_pct << "%"
+                << std::endl;
+      if (g_devices.size() >= 2) {
+        std::cout << "Multi-threaded profiling overhead:  " << multi_overhead_pct << "%"
+                  << std::endl;
+      }
+      std::cout << std::setprecision(default_precision) << std::defaultfloat;
 
-    auto all_devices = sycl::device::get_devices(sycl::info::device_type::gpu);
-    if (all_devices.empty()) {
-      std::cerr << "ERROR: No GPU devices found" << std::endl;
+    } catch (const std::exception& e) {
+      std::cerr << "ERROR: " << e.what() << std::endl;
       return EXIT_FAILURE;
     }
 
-    size_t num_queues = (std::min)({all_devices.size(), g_devices.size(), static_cast<size_t>(2)});
-    sycl::property_list prop_list{sycl::property::queue::in_order()};
-
-    for (size_t i = 0; i < num_queues; ++i) {
-      sycl_devices.push_back(all_devices[i]);
-      queues.emplace_back(all_devices[i], sycl::async_handler{}, prop_list);
-      std::cout << "Queue " << i
-                << " created on device: " << all_devices[i].get_info<sycl::info::device::name>()
-                << std::endl;
-    }
-
-    if (queues.size() < 2) {
-      std::cout << "Warning: Only " << queues.size() << " device(s) available for testing"
-                << std::endl;
-    }
-
-    std::cout << "Device verification:" << std::endl;
-    for (size_t i = 0; i < queues.size(); ++i) {
-      auto device = queues[i].get_device();
-
-      try {
-        auto ze_device = sycl::get_native<sycl::backend::ext_oneapi_level_zero>(device);
-
-        std::cout << "Queue[" << i << "] native device handle: " << ze_device << std::endl;
-      } catch (...) {
-        std::cout << "Queue[" << i << "] - Could not get native handle" << std::endl;
-      }
-    }
-
-    for (size_t i = 0; i < g_devices.size(); ++i) {
-      std::cout << "g_devices[" << i << "]._handle: " << g_devices[i]._handle << std::endl;
-      std::cout << "g_devices[" << i << "] UUID: ";
-      for (size_t j = 0; j < PTI_MAX_DEVICE_UUID_SIZE; ++j) {
-        std::cout << std::hex << std::setw(2) << std::setfill('0')
-                  << static_cast<unsigned int>(g_devices[i]._uuid[j]);
-      }
-      std::cout << std::dec << std::setfill(' ') << std::endl;
-    }
-
-    std::cout << std::endl;
-
-    pti_device_handle_t device_handle = g_devices[0]._handle;
-    pti_metrics_group_handle_t metrics_group_handle =
-        FindSuitableMetricGroup(g_device_metric_groups[0]);
-
-    if (metrics_group_handle == nullptr) {
-      std::cerr << "ERROR: No suitable metric group found" << std::endl;
-      return EXIT_FAILURE;
-    }
-
-    std::cout << "Running tests..." << std::endl;
-
-    sycl::queue& primary_queue = queues[0];
-
-    // 1. Single thread baseline (no profiling)
-    std::cout << "=== Running Single thread baseline (no profiling) ===" << std::endl;
-    auto single_baseline_time = RunBaselineTest(primary_queue, repeat_count, size);
-    double single_baseline_throughput =
-        static_cast<double>(repeat_count) / single_baseline_time.count();
-
-    // 2. Single thread with profiling
-    std::cout << "=== Running Single thread with PTI Metrics profiling ===" << std::endl;
-    auto single_profiling_time = RunSingleThreadedProfilingTest(device_handle, metrics_group_handle,
-                                                                primary_queue, repeat_count, size);
-    double single_profiling_throughput =
-        static_cast<double>(repeat_count) / single_profiling_time.count();
-
-    // Calculate overheads
-    double single_overhead_pct = ((single_profiling_time.count() - single_baseline_time.count()) /
-                                  single_baseline_time.count()) *
-                                 100.0;
-
-    double multi_baseline_throughput = 0.0;
-    double multi_profiling_throughput = 0.0;
-    double multi_overhead_pct = 0.0;
-    std::chrono::duration<double> multi_baseline_time{};
-    std::chrono::duration<double> multi_profiling_time{};
-
-    // Only run multi-threaded tests if we have multiple devices/queues
-    if (queues.size() >= 2 && g_devices.size() >= 2) {
-      // 3. Multi-threaded baseline (no profiling)
-      std::cout << "=== Running Multiple thread baseline (no profiling) ===" << std::endl;
-      multi_baseline_time = RunMultiThreadedTest(queues, repeat_count, size);
-      multi_baseline_throughput = (2.0 * repeat_count) / multi_baseline_time.count();
-
-      // 4. Multi-threaded with profiling
-      std::vector<pti_device_handle_t> device_handles;
-      std::vector<pti_metrics_group_handle_t> group_handles;
-
-      device_handles = {g_devices[0]._handle, g_devices[1]._handle};
-      group_handles = {FindSuitableMetricGroup(g_device_metric_groups[0]),
-                       FindSuitableMetricGroup(g_device_metric_groups[1])};
-
-      std::cout << "=== Running Multiple thread with PTI Metrics profiling ===" << std::endl;
-      multi_profiling_time =
-          RunMultiThreadedProfilingTest(device_handles, group_handles, queues, repeat_count, size);
-      multi_profiling_throughput = (2.0 * repeat_count) / multi_profiling_time.count();
-
-      multi_overhead_pct = ((multi_profiling_time.count() - multi_baseline_time.count()) /
-                            multi_baseline_time.count()) *
-                           100.0;
-
-    } else {
-      std::cout << "Less than 2 devices, skipping multiple device tests..." << std::endl;
-    }
-
-    std::cout << std::endl;
-
-    const auto default_precision = std::cout.precision();
-    std::cout << "=== RESULTS ===" << std::endl;
-    std::cout << std::fixed << std::setprecision(2);
-
-    std::cout << "1 thread baseline (no profiling):  " << single_baseline_throughput
-              << " kernels/sec" << std::endl;
-    std::cout << "1 thread with profiling:           " << single_profiling_throughput
-              << " kernels/sec" << std::endl;
-    if (g_devices.size() >= 2) {
-      std::cout << "2 threads baseline (no profiling): " << multi_baseline_throughput
-                << " kernels/sec" << std::endl;
-      std::cout << "2 threads with profiling:          " << multi_profiling_throughput
-                << " kernels/sec" << std::endl;
-    }
-
-    std::cout << std::endl;
-    std::cout << "=== OVERHEAD ===" << std::endl;
-    std::cout << "Single-threaded profiling overhead: " << single_overhead_pct << "%" << std::endl;
-    if (g_devices.size() >= 2) {
-      std::cout << "Multi-threaded profiling overhead:  " << multi_overhead_pct << "%" << std::endl;
-    }
-    std::cout << std::setprecision(default_precision) << std::defaultfloat;
-
+    return exit_code;
   } catch (const std::exception& e) {
     std::cerr << "ERROR: " << e.what() << std::endl;
     return EXIT_FAILURE;
+  } catch (...) {
+    std::cerr << "ERROR: unknown exception" << std::endl;
+    return EXIT_FAILURE;
   }
-
-  return exit_code;
 }
