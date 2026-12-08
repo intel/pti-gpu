@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
   }
   __itt_task_begin(domain, __itt_null, __itt_null, task);
   __itt_task_end(domain);
-  if (domain->flags != 0 || __itt_domain_create("oneCCL::API") != domain) {
+  if ((__itt_domain_create("oneCCL::API")) != domain || domain->flags != 0) {
     std::cerr << "Expected a stable, disabled oneCCL domain before enable\n";
     return EXIT_FAILURE;
   }
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     std::cerr << "Expected PTI_ERROR_NO_CALLBACKS_SET, received " << result << '\n';
     return EXIT_FAILURE;
   }
-  if (__itt_domain_create("oneCCL::API") != domain || domain->flags != 0) {
+  if ((__itt_domain_create("oneCCL::API")) != domain || domain->flags != 0) {
     std::cerr << "A failed enable request must leave the oneCCL domain disabled\n";
     return EXIT_FAILURE;
   }
