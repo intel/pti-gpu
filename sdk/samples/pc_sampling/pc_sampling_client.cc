@@ -18,6 +18,7 @@
 #include "pc_sampling_client.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -33,6 +34,7 @@ namespace {
 
 // PC sampling collection handle
 pti_pc_sampling_handle_t g_pc_sampling_handle = nullptr;
+bool g_kernel_view_enabled = false;
 
 // Buffer size for PTI view tracing
 constexpr auto kRequestedBufferSize = 1024 * 1024;  // 1 MB buffer
@@ -50,7 +52,7 @@ size_t CountDecimalDigits(uint64_t value) {
 void ProvideBuffer(unsigned char** buf, std::size_t* buf_size) {
   *buf = samples_utils::AlignedAlloc<unsigned char>(kRequestedBufferSize);
   if (!*buf) {
-    std::cerr << "Unable to allocate buffer for PTI tracing" << std::endl;
+    std::fputs("Unable to allocate buffer for PTI tracing\n", stderr);
     std::abort();
   }
   *buf_size = kRequestedBufferSize;
@@ -59,7 +61,7 @@ void ProvideBuffer(unsigned char** buf, std::size_t* buf_size) {
 // Buffer callback to parse/deallocate PTI tracing data
 void ParseBuffer(unsigned char* buf, std::size_t buf_size, std::size_t valid_buf_size) {
   if (!buf || !valid_buf_size || !buf_size) {
-    std::cerr << "Received empty buffer" << std::endl;
+    std::fputs("Received empty buffer\n", stderr);
     if (buf) {
       samples_utils::AlignedDealloc(buf);
     }
@@ -89,6 +91,7 @@ bool InitializeProfilingEnvironment(std::ostream& output) {
     return false;
   }
 
+  g_kernel_view_enabled = true;
   output << "Kernel view enabled successfully" << std::endl;
   return true;
 }
@@ -233,8 +236,8 @@ bool DisablePcSampling(std::ostream& output) {
     return false;
   }
 
-  output << "PC Sampling disabled and resources freed successfully" << std::endl;
   g_pc_sampling_handle = nullptr;
+  output << "PC Sampling disabled and resources freed successfully" << std::endl;
   return true;
 }
 
@@ -487,15 +490,37 @@ void CleanupProfilingEnvironment(std::ostream& output) {
 
   // Disable kernel view
   pti_result status = ptiViewDisable(PTI_VIEW_DEVICE_GPU_KERNEL);
+  const pti_result flush_status = ptiFlushAllViews();
+  g_kernel_view_enabled = status != PTI_SUCCESS;
   if (status != PTI_SUCCESS) {
     std::cerr << "Failed to disable kernel view: " << ptiResultTypeToString(status) << std::endl;
   } else {
     output << "Kernel view disabled successfully" << std::endl;
   }
-  status = ptiFlushAllViews();
-  if (status != PTI_SUCCESS) {
-    std::cerr << "Failed to flush PTI views: " << ptiResultTypeToString(status) << std::endl;
+  if (flush_status != PTI_SUCCESS) {
+    std::cerr << "Failed to flush PTI views: " << ptiResultTypeToString(flush_status) << std::endl;
   } else {
     output << "PTI views flushed successfully" << std::endl;
+  }
+}
+
+void CleanupAfterProfilingFailure() {
+  if (g_pc_sampling_handle) {
+    const pti_result status = ptiPcSamplingDisable(g_pc_sampling_handle);
+    if (status != PTI_SUCCESS) {
+      std::fprintf(stderr, "Failed to disable PC sampling: %s\n", ptiResultTypeToString(status));
+    }
+    g_pc_sampling_handle = nullptr;
+  }
+  if (g_kernel_view_enabled) {
+    const pti_result status = ptiViewDisable(PTI_VIEW_DEVICE_GPU_KERNEL);
+    if (status != PTI_SUCCESS) {
+      std::fprintf(stderr, "Failed to disable kernel view: %s\n", ptiResultTypeToString(status));
+    }
+    const pti_result flush_status = ptiFlushAllViews();
+    if (flush_status != PTI_SUCCESS) {
+      std::fprintf(stderr, "Failed to flush PTI views: %s\n", ptiResultTypeToString(flush_status));
+    }
+    g_kernel_view_enabled = false;
   }
 }

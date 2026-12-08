@@ -73,4 +73,6 @@ bool HasObservedPcSamplingKernels();
 // Should be called at the end of the program.
 void CleanupProfilingEnvironment(std::ostream& output = std::cout);
 
+void CleanupAfterProfilingFailure();
+
 #endif  // PC_SAMPLING_H_

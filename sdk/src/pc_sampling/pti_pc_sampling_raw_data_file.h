@@ -39,7 +39,7 @@ class TempRawDataFile {
   TempRawDataFile(const TempRawDataFile&) = delete;
   TempRawDataFile& operator=(const TempRawDataFile&) = delete;
 
-  TempRawDataFile(TempRawDataFile&& other) noexcept
+  TempRawDataFile(TempRawDataFile&& other)
       : stream_(std::move(other.stream_)), path_(std::move(other.path_)), size_(other.size_) {
     other.path_.clear();
     other.size_ = 0;
@@ -55,14 +55,14 @@ class TempRawDataFile {
       return false;
     }
 
-    stream_.open(path_, std::ios::binary | std::ios::trunc);
+    stream_.open(path_.c_str(), std::ios::binary | std::ios::trunc);
     if (!stream_.is_open()) {
-      SPDLOG_ERROR("{}: failed to open raw data file {}", __FUNCTION__, path_);
+      SPDLOG_ERROR("{}: failed to open raw data file {}", __FUNCTION__, PathForLog(path_));
       Reset();
       return false;
     }
 
-    SPDLOG_INFO("{}: created raw data file {}", __FUNCTION__, path_);
+    SPDLOG_INFO("{}: created raw data file {}", __FUNCTION__, PathForLog(path_));
 
     return true;
   }
@@ -88,7 +88,8 @@ class TempRawDataFile {
 
   bool Finalize() {
     if (!stream_.is_open()) {
-      return path_.empty() || pti::utils::filesystem::exists(path_);
+      std::error_code error;
+      return path_.empty() || pti::utils::filesystem::exists(path_, error);
     }
 
     stream_.flush();
@@ -135,26 +136,27 @@ class TempRawDataFile {
 
     if (offset > size_ || data_size > size_ - offset) {
       SPDLOG_ERROR("{}: requested range [{}:{}) exceeds file size {} for {}", __FUNCTION__, offset,
-                   offset + data_size, size_, path_);
+                   offset + data_size, size_, PathForLog(path_));
       return false;
     }
 
-    std::ifstream input(path_, std::ios::binary);
+    std::ifstream input(path_.c_str(), std::ios::binary);
     if (!input.is_open()) {
-      SPDLOG_ERROR("{}: failed to open raw data file {}", __FUNCTION__, path_);
+      SPDLOG_ERROR("{}: failed to open raw data file {}", __FUNCTION__, PathForLog(path_));
       return false;
     }
 
     input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
     if (!input) {
-      SPDLOG_ERROR("{}: failed to seek to offset {} in {}", __FUNCTION__, offset, path_);
+      SPDLOG_ERROR("{}: failed to seek to offset {} in {}", __FUNCTION__, offset,
+                   PathForLog(path_));
       return false;
     }
 
     input.read(reinterpret_cast<char*>(out), data_size);
     if (!input || static_cast<size_t>(input.gcount()) != data_size) {
       SPDLOG_ERROR("{}: failed to read {} bytes at offset {} from {}", __FUNCTION__, data_size,
-                   offset, path_);
+                   offset, PathForLog(path_));
       return false;
     }
 
@@ -168,15 +170,9 @@ class TempRawDataFile {
 
     if (!path_.empty()) {
       std::error_code error;
-      const std::string path = path_;
-      const bool removed = pti::utils::filesystem::remove(path_, error);
+      pti::utils::filesystem::remove(path_, error);
       if (error) {
-        SPDLOG_WARN("{}: failed to delete raw data file {}: {}", __FUNCTION__, path,
-                    error.message());
-      } else if (removed) {
-        SPDLOG_INFO("{}: deleted raw data file {}", __FUNCTION__, path);
-      } else {
-        SPDLOG_DEBUG("{}: raw data file {} was already absent during reset", __FUNCTION__, path);
+        SPDLOG_WARN("{}: failed to delete raw data file: {}", __FUNCTION__, error.message());
       }
       path_.clear();
     }
@@ -186,11 +182,20 @@ class TempRawDataFile {
 
   bool IsOpen() const { return stream_.is_open(); }
   bool HasPath() const { return !path_.empty(); }
-  const std::string& path() const { return path_; }
+  const pti::utils::filesystem::path& path() const { return path_; }
   size_t size() const { return size_; }
 
  private:
-  static std::string CreateRawDataPath() {
+  static std::string PathForLog(const pti::utils::filesystem::path& path) {
+    auto text = path.u8string();
+#ifdef __cpp_char8_t
+    return {text.begin(), text.end()};
+#else
+    return text;
+#endif
+  }
+
+  static pti::utils::filesystem::path CreateRawDataPath() {
     std::random_device rand_dev;
     std::mt19937_64 prng(rand_dev());
     std::uniform_int_distribution<uint64_t> rand_num;
@@ -203,20 +208,20 @@ class TempRawDataFile {
           temp_dir / ("pti_pc_sampling_" + std::to_string(pid) + "_" + std::to_string(tid) + "_" +
                       std::to_string(rand_num(prng)) + ".bin");
       if (!pti::utils::filesystem::exists(candidate)) {
-        return candidate.string();
+        return candidate;
       }
 
       SPDLOG_WARN("{}: duplicate raw data filename candidate {}, retrying", __FUNCTION__,
-                  candidate.string());
+                  PathForLog(candidate));
     }
 
     SPDLOG_ERROR("{}: exhausted attempts while creating a raw data filename in {}", __FUNCTION__,
-                 temp_dir.string());
+                 PathForLog(temp_dir));
     return {};
   }
 
   std::ofstream stream_;
-  std::string path_;
+  pti::utils::filesystem::path path_;
   size_t size_ = 0;
 };
 

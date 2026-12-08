@@ -4,14 +4,18 @@
 // SPDX-License-Identifier: MIT
 // =============================================================
 
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <sycl/ext/oneapi/backend/level_zero.hpp>
 #include <sycl/sycl.hpp>
 #include <vector>
@@ -134,30 +138,43 @@ bool RunWorkload(sycl::queue& queue, unsigned size, unsigned repeatCount) {
 
 bool ParseArguments(int argc, char* argv[], unsigned& size, unsigned& repeatCount) {
   for (int index = 1; index < argc; ++index) {
-    if ((std::string(argv[index]) == "-s" || std::string(argv[index]) == "--size") &&
-        ++index < argc) {
-      size = std::stoul(argv[index]);
-    } else if ((std::string(argv[index]) == "-r" || std::string(argv[index]) == "--repeat") &&
-               ++index < argc) {
-      repeatCount = std::stoul(argv[index]);
-    } else {
+    const std::string_view option(argv[index]);
+    const bool isSize = option == "-s" || option == "--size";
+    if ((!isSize && option != "-r" && option != "--repeat") || ++index >= argc) {
       std::cerr << "Usage: " << argv[0] << " [-s size] [-r repeat]" << '\n';
       return false;
     }
+    const std::string_view argument(argv[index]);
+    unsigned value = 0;
+    const auto end = argument.data() + argument.size();
+    const auto result = std::from_chars(argument.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value == 0) {
+      std::cerr << option << " requires a positive unsigned integer\n";
+      return false;
+    }
+    if (isSize) {
+      if (value > std::numeric_limits<unsigned>::max() / value) {
+        std::cerr << "Matrix element count exceeds the supported index range\n";
+        return false;
+      }
+      size = value;
+    } else {
+      repeatCount = value;
+    }
   }
-  return size > 0 && repeatCount > 0;
+  return true;
 }
 
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  unsigned size = kDefaultSize;
-  unsigned repeatCount = kDefaultRepeatCount;
-  if (!ParseArguments(argc, argv, size, repeatCount)) {
-    return EXIT_FAILURE;
-  }
-
   try {
+    unsigned size = kDefaultSize;
+    unsigned repeatCount = kDefaultRepeatCount;
+    if (!ParseArguments(argc, argv, size, repeatCount)) {
+      return EXIT_FAILURE;
+    }
+
     std::cout << std::fixed << std::setprecision(6);
     const auto benchmarkStart = Clock::now();
     sycl::queue queue(sycl::gpu_selector_v, sycl::property::queue::in_order{});
@@ -203,6 +220,9 @@ int main(int argc, char* argv[]) {
 
     const auto warmUpStart = Clock::now();
     if (!RunWorkload(queue, size, 1)) {
+#if defined(PC_SAMPLING)
+      CleanupAfterProfilingFailure();
+#endif
       return EXIT_FAILURE;
     }
     const auto warmUpEnd = Clock::now();
@@ -283,13 +303,14 @@ int main(int argc, char* argv[]) {
 
     const auto timedEnd = Clock::now();
     PrintDuration("Total execution time", benchmarkStart, timedEnd);
+    return EXIT_SUCCESS;
   } catch (const sycl::exception& exception) {
-    std::cerr << "Failed to create GPU queue: " << exception.what() << '\n';
-    return EXIT_FAILURE;
+    std::fprintf(stderr, "PC Sampling benchmark SYCL failure: %s\n", exception.what());
   } catch (const std::exception& exception) {
-    std::cerr << "PC Sampling benchmark failed: " << exception.what() << '\n';
-    return EXIT_FAILURE;
+    std::fprintf(stderr, "PC Sampling benchmark failed: %s\n", exception.what());
   }
-
-  return EXIT_SUCCESS;
+#if defined(PC_SAMPLING)
+  CleanupAfterProfilingFailure();
+#endif
+  return EXIT_FAILURE;
 }

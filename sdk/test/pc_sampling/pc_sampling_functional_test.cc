@@ -564,9 +564,20 @@ TEST_F(PcSamplingTest, CollectionBufferEnvironmentControlsEffectiveSize) {
   EXPECT_EQ(buffer_size, 64u);
 
   // Invalid environment values are ignored in favor of the API value.
-  for (const char* invalid_value :
-       {"", "0", "63", "1025", "67108928", "-1", " -64", "+1024", " 1024", "1024 ", "1k",
-        "18446744073709551552", "99999999999999999999999"}) {
+  constexpr const char* kInvalidValues[] = {"",
+                                            "0",
+                                            "63",
+                                            "1025",
+                                            "67108928",
+                                            "-1",
+                                            " -64",
+                                            "+1024",
+                                            " 1024",
+                                            "1024 ",
+                                            "1k",
+                                            "18446744073709551552",
+                                            "99999999999999999999999"};
+  for (const char* invalid_value : kInvalidValues) {
     SCOPED_TRACE(invalid_value);
     environment.Set(invalid_value);
     ASSERT_EQ(ptiPcSamplingQueryCollectionBufferSize(handle, &buffer_size), PTI_SUCCESS);

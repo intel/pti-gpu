@@ -188,7 +188,7 @@ TEST(PcSamplingBasicTest, TempRawDataFileRoundTripsAndRemovesTempFile) {
   ASSERT_TRUE(raw_data.IsOpen());
   ASSERT_TRUE(raw_data.HasPath());
 
-  const std::string path = raw_data.path();
+  const auto path = raw_data.path();
   EXPECT_TRUE(pti::utils::filesystem::exists(path));
 
   constexpr std::array<uint8_t, 4> expected_data = {1, 2, 3, 4};
@@ -197,6 +197,7 @@ TEST(PcSamplingBasicTest, TempRawDataFileRoundTripsAndRemovesTempFile) {
 
   ASSERT_TRUE(raw_data.Finalize());
   EXPECT_FALSE(raw_data.IsOpen());
+  EXPECT_TRUE(raw_data.Finalize());
   EXPECT_TRUE(pti::utils::filesystem::exists(path));
 
   std::vector<uint8_t> actual_data;
@@ -210,6 +211,19 @@ TEST(PcSamplingBasicTest, TempRawDataFileRoundTripsAndRemovesTempFile) {
   EXPECT_EQ(raw_data.size(), 0U);
   EXPECT_FALSE(pti::utils::filesystem::exists(path));
 }
+
+#ifndef _WIN32
+TEST(PcSamplingBasicTest, TempRawDataFileFinalizeReturnsFalseOnStatusError) {
+  pti::pc_sampling::TempRawDataFile raw_data;
+  ASSERT_TRUE(raw_data.OpenTemp());
+  ASSERT_TRUE(raw_data.Finalize());
+
+  const auto& path = raw_data.path();
+  ASSERT_TRUE(pti::utils::filesystem::remove(path));
+  pti::utils::filesystem::create_symlink(path.filename(), path);
+  EXPECT_FALSE(raw_data.Finalize());
+}
+#endif
 
 TEST(PcSamplingBasicTest, TempRawDataFileReadRangeReadsRequestedSlice) {
   pti::pc_sampling::TempRawDataFile raw_data;

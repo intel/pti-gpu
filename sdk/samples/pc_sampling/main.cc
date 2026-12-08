@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -273,7 +274,23 @@ CommandLineParseResult ParseCommandLine(int argc, char* argv[], SampleConfig& co
 // Main Entry Point
 //-----------------------------------------------------------------------------
 
-int main(int argc, char* argv[]) {
+static bool RunWorkloads(const sycl::device& device, const SampleConfig& config) {
+  try {
+    std::cout << "\n=== Running Compute Workload ===" << std::endl;
+    std::cout << "Executing two GEMM kernels with matrix size " << config.matrix_size << "x"
+              << config.matrix_size << std::endl;
+    sycl::queue queue(device, sycl::async_handler{}, sycl::property::queue::in_order{});
+    return RunGEMMWorkload<PrimaryGEMMKernel>(queue, config.matrix_size, config.repeat_count,
+                                              "Primary GEMM") &&
+           RunGEMMWorkload<SecondaryGEMMKernel>(queue, config.matrix_size, config.repeat_count,
+                                                "Secondary GEMM");
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "GEMM workload failed: %s\n", error.what());
+    return false;
+  }
+}
+
+int main(int argc, char* argv[]) try {
   // Parse command line arguments
   SampleConfig config;
   const CommandLineParseResult parse_result = ParseCommandLine(argc, argv, config);
@@ -352,26 +369,7 @@ int main(int argc, char* argv[]) {
   // Step 6: Run compute workloads (two GEMM kernels)
   // Run the same kernels but with different names so they will be identified as different kernels
   // in the profiling data.
-  std::cout << "\n=== Running Compute Workload ===" << std::endl;
-  std::cout << "Executing two GEMM kernels with matrix size " << config.matrix_size << "x"
-            << config.matrix_size << std::endl;
-
-  // Create SYCL queue
-  sycl::property_list props{sycl::property::queue::in_order()};
-  sycl::queue queue(device, sycl::async_handler{}, props);
-
-  if (!RunGEMMWorkload<PrimaryGEMMKernel>(queue, config.matrix_size, config.repeat_count,
-                                          "Primary GEMM")) {
-    std::cerr << "Primary GEMM workload failed" << std::endl;
-    StopPcSamplingCollection();
-    DisablePcSampling();
-    CleanupProfilingEnvironment();
-    return EXIT_FAILURE;
-  }
-
-  if (!RunGEMMWorkload<SecondaryGEMMKernel>(queue, config.matrix_size, config.repeat_count,
-                                            "Secondary GEMM")) {
-    std::cerr << "Secondary GEMM workload failed" << std::endl;
+  if (!RunWorkloads(device, config)) {
     StopPcSamplingCollection();
     DisablePcSampling();
     CleanupProfilingEnvironment();
@@ -411,4 +409,8 @@ int main(int argc, char* argv[]) {
   std::cout << "========================================" << std::endl;
 
   return EXIT_SUCCESS;
+} catch (const std::exception& error) {
+  std::fprintf(stderr, "PC Sampling sample failed: %s\n", error.what());
+  CleanupAfterProfilingFailure();
+  return EXIT_FAILURE;
 }
