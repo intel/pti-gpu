@@ -272,6 +272,19 @@ class LocalModeZeGemmTest : public testing::Test {
     auto eps = Check(result_vector_, expected_result);
     ASSERT_LE(eps, kMaxEps);
     ValidateKernelGeometry();
+    ValidateMemoryDeviceHandles();
+  }
+
+  // Copy and fill records report the device that ran them (PTI-588), also for a copy from host
+  // memory: the workload runs on dev_ only.
+  void ValidateMemoryDeviceHandles() const {
+    const auto& data = LocalModeZeGemmTestData::Instance();
+    EXPECT_THAT(data.mem_copy_device_handles,
+                ::testing::Each(static_cast<pti_device_handle_t>(dev_)))
+        << "A copy record does not report the device of the workload";
+    EXPECT_THAT(data.mem_fill_device_handles,
+                ::testing::Each(static_cast<pti_device_handle_t>(dev_)))
+        << "A fill record does not report the device of the workload";
   }
 
   // Every launch of a test runs with dim_ work-groups of group_size_ work-items. Most tests set

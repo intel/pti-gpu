@@ -11,6 +11,7 @@
 #include "utils/pti_record_collection_fixture.h"
 #include "utils/sycl_config_info.h"
 #include "utils/sycl_usm_helper.h"
+#include "utils/test_helpers.h"
 
 namespace {
 constexpr uint64_t kMaxQueueId = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);
@@ -489,6 +490,17 @@ class MemoryOperationTest : public ::pti::test::utils::RecordCollectionFixture {
     } catch (...) {
       FAIL() << "Unknown exception during SYCL device or queue creation.";
     }
+    // PTI traces Level Zero, and QueueDevice() needs a Level Zero device handle.
+    if (queue_.get_backend() != sycl::backend::ext_oneapi_level_zero) {
+      GTEST_SKIP() << "The SYCL queue does not use the Level Zero backend";
+    }
+  }
+
+  // The Level Zero handle of the device that runs the operations of queue_: copy and fill records
+  // must report it in _device_handle (PTI-588), also when the source is host memory.
+  pti_device_handle_t QueueDevice() const {
+    return static_cast<pti_device_handle_t>(
+        sycl::get_native<sycl::backend::ext_oneapi_level_zero>(queue_.get_device()));
   }
 
   sycl::queue queue_;
@@ -501,12 +513,17 @@ TEST_F(MemoryOperationTest, SuccessfulMemFillDriverAllocated) {
   auto host_vector = pti::test::utils::CreateHostUsmVector<int>(queue_, kVecSize);
   queue_.memset(host_vector.get(), 0, kVecSize * sizeof(int)).wait();
   FinalizeCollection();
-  EXPECT_EQ(std::size(record_storage_.memfill_records), 1);
-  const auto memtype = record_storage_.memfill_records[0]->_mem_type;
+  ASSERT_EQ(std::size(record_storage_.memfill_records), 1);
+  // PTI writes the newest record version; the record storage keeps a pointer to the first one.
+  const auto* fill =
+      reinterpret_cast<const pti_view_record_memory_fill_type*>(record_storage_.memfill_records[0]);
+  const auto memtype = fill->_mem_type;
   EXPECT_EQ(memtype, PTI_VIEW_MEMORY_TYPE_HOST);
   EXPECT_THAT(ptiViewMemoryTypeToString(memtype),
               ::testing::AllOf(::testing::HasSubstr(kSubstringMemoryTypeHost),
                                ::testing::HasSubstr(kSubstringMemoryTypeDriverAllocated)));
+  EXPECT_EQ(fill->_device_handle, QueueDevice())
+      << "The fill record does not report the device of the queue";
 }
 
 TEST_F(MemoryOperationTest, SuccessfulMemCopyUserAllocated) {
@@ -555,6 +572,13 @@ TEST_F(MemoryOperationTest, SuccessfulMemCopyUserAllocated) {
   EXPECT_THAT(ptiViewMemoryTypeToString(memtype),
               ::testing::AllOf(::testing::HasSubstr(kSubstringMemoryTypeHost),
                                ::testing::HasSubstr(kSubstringMemoryTypeUserAllocated)));
+  for (const auto* record : record_storage_.memcpy_records) {
+    // PTI writes the newest record version; the record storage keeps a pointer to the first one.
+    const auto* copy = reinterpret_cast<const pti_view_record_memory_copy_type*>(record);
+    EXPECT_EQ(copy->_device_handle, QueueDevice())
+        << "The " << ptiViewMemcpyTypeToString(copy->_memcpy_type)
+        << " copy record does not report the device of the queue";
+  }
 }
 
 // A peer-to-peer copy runs on the device of the queue it is submitted to: the destination
