@@ -6,8 +6,11 @@
 
 #include <string.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <memory>
 #include <sycl/sycl.hpp>
 
@@ -251,15 +254,16 @@ static void Compute(sycl::queue queue, const std::vector<float> &a, const std::v
 
 const unsigned max_size = 8192;
 const unsigned min_size = 32;
+const unsigned max_repeat_count = 100000;
 
 void Usage(const char *name) {
   std::cout << " Calculating floating point matrix multiply on gpu\n";
   std::cout << name
             << " [ [gpu|cpu|host, default=gpu],  [matrix size, default=1024, max=" << max_size
-            << "], [repetition count, default=4]] \n";
+            << "], [repetition count, default=1, max=" << max_repeat_count << "]] \n";
 }
 
-int main(int argc, char *argv[]) {
+static int RunSample(int argc, char *argv[]) {
   int exit_code = EXIT_SUCCESS;
   uint64_t eid = 11;  // external correlation id base.
   PTI_CHECK_SUCCESS(ptiViewSetCallbacks(ProvideBuffer, ParseBuffer));
@@ -293,15 +297,15 @@ int main(int argc, char *argv[]) {
       std::exit(EXIT_FAILURE);
     }
 
-    unsigned temp = size;
+    // Clamp while the value is an unsigned long, so the narrowing to unsigned cannot change it
     if (argc > 2) {
-      temp = std::stoul(argv[2]);
-      size = (temp < min_size) ? min_size : (temp > max_size) ? max_size : temp;
+      const unsigned long temp = std::stoul(argv[2]);
+      size = static_cast<unsigned>(std::clamp<unsigned long>(temp, min_size, max_size));
     }
 
     if (argc > 3) {
-      temp = std::stoul(argv[3]);
-      repeat_count = (temp < 1) ? 1 : temp;
+      const unsigned long temp = std::stoul(argv[3]);
+      repeat_count = static_cast<unsigned>(std::clamp<unsigned long>(temp, 1, max_repeat_count));
     }
   } catch (const sycl::exception &e) {
     Usage(argv[0]);
@@ -375,4 +379,17 @@ int main(int argc, char *argv[]) {
   PTI_CHECK_SUCCESS(ptiFlushAllViews());
 
   return exit_code;
+}
+
+int main(int argc, char *argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception &e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception &e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

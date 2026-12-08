@@ -34,27 +34,38 @@ class ZeEventCache {
   ZeEventCache& operator=(ZeEventCache&&) = delete;
 
   virtual ~ZeEventCache() {
-    const std::lock_guard<std::mutex> lock(lock_);
-    for (auto& value : event_map_) {
-      for (auto* event : value.second) {
-        ze_result_t status = ZE_RESULT_SUCCESS;
-        overhead::Init();
-        status = zeEventDestroy(event);
-        overhead_fini(zeEventDestroy_id);
-        if (status != ZE_RESULT_SUCCESS) {
-          SPDLOG_INFO("zeEventDestroy failed with status: {:x}", static_cast<uint32_t>(status));
+    // A destructor must not throw: an exception here would call std::terminate(). The lock can
+    // throw std::system_error, and the logger can throw from its own error handling.
+    try {
+      const std::lock_guard<std::mutex> lock(lock_);
+      for (auto& value : event_map_) {
+        for (auto* event : value.second) {
+          ze_result_t status = ZE_RESULT_SUCCESS;
+          {
+            overhead::ScopedOverheadCollector overhead(zeEventDestroy_id);
+            status = zeEventDestroy(event);
+          }
+          if (status != ZE_RESULT_SUCCESS) {
+            SPDLOG_INFO("zeEventDestroy failed with status: {:x}", static_cast<uint32_t>(status));
+          }
         }
       }
-    }
-    for (auto& value : event_pools_) {
-      for (auto* pool : value.second) {
-        overhead::Init();
-        ze_result_t status = zeEventPoolDestroy(pool);
-        overhead_fini(zeEventPoolDestroy_id);
-        if (status != ZE_RESULT_SUCCESS) {
-          SPDLOG_INFO("zeEventPoolDestroy failed with status: {:x}", static_cast<uint32_t>(status));
+      for (auto& value : event_pools_) {
+        for (auto* pool : value.second) {
+          ze_result_t status = ZE_RESULT_SUCCESS;
+          {
+            overhead::ScopedOverheadCollector overhead(zeEventPoolDestroy_id);
+            status = zeEventPoolDestroy(pool);
+          }
+          if (status != ZE_RESULT_SUCCESS) {
+            SPDLOG_INFO("zeEventPoolDestroy failed with status: {:x}",
+                        static_cast<uint32_t>(status));
+          }
         }
       }
+    } catch (...) {
+      // Nothing to do: PTI is a library, so it does not print to the application's output, and the
+      // logger itself may be the cause. A failed destroy is logged in the try block above.
     }
   }
 

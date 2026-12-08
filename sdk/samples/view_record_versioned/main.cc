@@ -411,7 +411,7 @@ void Usage(const char *name) {
   std::cout << " Calculating floating point matrix multiply on gpu\n";
   std::cout << name
             << " [ [gpu|cpu|host, default=gpu],  [matrix size, default=1024, max=" << max_size
-            << "], [repetition count, default=4]] \n";
+            << "], [repetition count, default=1]] \n";
 }
 
 int main(int argc, char *argv[]) {

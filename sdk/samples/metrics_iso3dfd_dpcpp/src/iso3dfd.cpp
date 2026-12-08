@@ -31,6 +31,9 @@
 // SYCL Basic synchronization (barrier function)
 //
 
+#include <cstdlib>
+#include <exception>
+#include <cstddef>
 #include <dpc_common.hpp>
 
 #include <iostream>
@@ -102,6 +105,9 @@ void Iso3dfdIteration(float* ptr_next_base, float* ptr_prev_base,
   size_t n3End = n3 - kHalfLength;
   size_t n2End = n2 - kHalfLength;
   size_t n1End = n1 - kHalfLength;
+  // Distances, in elements, between neighbours in y and in z
+  const auto stride_y = static_cast<std::ptrdiff_t>(n1);
+  const auto stride_z = static_cast<std::ptrdiff_t>(dimn1n2);
 
 #pragma omp parallel default(shared)
 #pragma omp for schedule(static) collapse(3)
@@ -121,13 +127,15 @@ void Iso3dfdIteration(float* ptr_next_base, float* ptr_prev_base,
             for (size_t ix = 0; ix < ixEnd; ix++) {
               float value = 0.0;
               value += ptr_prev[ix] * coeff[0];
+              // The neighbours are before and after the point: use signed offsets, so that
+              // "point - r" does not wrap around as a size_t.
+              const float* point = ptr_prev + ix;
 #pragma unroll(kHalfLength)
               for (unsigned int ir = 1; ir <= kHalfLength; ir++) {
-                value += coeff[ir] *
-                         ((ptr_prev[ix + ir] + ptr_prev[ix - ir]) +
-                          (ptr_prev[ix + ir * n1] + ptr_prev[ix - ir * n1]) +
-                          (ptr_prev[ix + ir * dimn1n2] +
-                           ptr_prev[ix - ir * dimn1n2]));
+                const auto r = static_cast<std::ptrdiff_t>(ir);
+                value += coeff[ir] * ((point[r] + point[-r]) +
+                                      (point[r * stride_y] + point[-r * stride_y]) +
+                                      (point[r * stride_z] + point[-r * stride_z]));
               }
               ptr_next[ix] =
                   2.0f * ptr_prev[ix] - ptr_next[ix] + value * ptr_vel[ix];
@@ -166,7 +174,7 @@ void Iso3dfd(float* ptr_next, float* ptr_prev, float* ptr_vel, float* coeff,
  * Host-Code
  * Main function to drive the sample application
  */
-int main(int argc, char* argv[]) {
+static int RunSample(int argc, char* argv[]) {
   // Arrays used to update the wavefield
   float* prev_base;
   float* next_base;
@@ -418,4 +426,17 @@ int main(int argc, char* argv[]) {
   MetricsProfiler::MetricsProfilerInstance().ValidateData();
 
   return error ? 1 : 0;
+}
+
+int main(int argc, char* argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception& e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception& e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

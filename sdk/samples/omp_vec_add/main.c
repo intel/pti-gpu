@@ -121,8 +121,8 @@ const unsigned min_size = 32;
 void Usage(const char* name) {
   printf(" Calculating floating point matrix multiply on gpu\n");
   printf(
-      "%s [ [gpu|cpu|host, default=gpu],  [matrix size, default=1024, max=%u], [repetition count, "
-      "default=4]] \n",
+      "%s [ [gpu|cpu|host, default=gpu],  [matrix size, default=2048, max=%u], [repetition count, "
+      "default=1]] \n",
       name, max_size);
 }
 

@@ -3,6 +3,8 @@
 //
 // SPDX-License-Identifier: MIT
 // =============================================================
+#include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <vector>
 #include <atomic>
@@ -124,7 +126,7 @@ void StopTracing() {
 }
 
 
-int main()
+static int RunSample()
 {
   int exit_code = EXIT_SUCCESS;
   uint64_t eid = 21;
@@ -328,4 +330,17 @@ int main()
   }
 
   return exit_code;
+}
+
+int main() {
+  try {
+    return RunSample();
+  } catch (const sycl::exception& e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception& e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

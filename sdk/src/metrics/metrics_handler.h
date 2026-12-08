@@ -171,7 +171,7 @@ class PtiMetricsProfiler {
     SPDLOG_INFO("Metrics profiler logging is {}. Log file name: {}",
                 enable_logging ? "enabled" : "disabled",
                 log_filename.empty() ? "N/A" : log_filename);
-    user_logger_ = utils::GetLogStream(enable_logging, std::move(log_filename));
+    user_logger_ = utils::GetLogStream(enable_logging, log_filename);
 
     // Ensure thread-safe one-time initialization
     std::call_once(device_descriptors_initialized_, [this, device_handle, metrics_group_handle]() {

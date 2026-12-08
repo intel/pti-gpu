@@ -149,7 +149,13 @@ inline void FiniLevel0(OverheadRuntimeType runtime_type,
     overhead_it->second._api_id = api_id;  // Turn this
     // back on if we need to propagate api_name to user.
     if ((runtime_type == OverheadRuntimeType::kL0) && (ocallback_ != nullptr)) {
-      ocallback_(&overhead_it->second, overhead_data);
+      // FiniLevel0 runs in destructors (ScopedOverheadCollector, noexcept) and in Level Zero
+      // callbacks, so no exception may leave it: if the record cannot be inserted, PTI loses this
+      // overhead record, and the application continues.
+      try {
+        ocallback_(&overhead_it->second, overhead_data);
+      } catch (...) {
+      }
     }
     ResetRecord();
   }

@@ -4,9 +4,12 @@
 // SPDX-License-Identifier: MIT
 // =============================================================
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <sycl/sycl.hpp>
@@ -20,6 +23,7 @@
 
 constexpr unsigned kMaxSize = 8192;
 constexpr unsigned kMinSize = 32;
+constexpr unsigned kMaxRepeatCount = 100000;
 
 static float Check(const std::vector<float> &a, float value) {
   assert(value > MAX_EPS);
@@ -89,21 +93,23 @@ void Usage(const char *name) {
   std::cout << " Calculating floating point matrix multiply on gpu. Usage:\n";
   std::cout << name << " [matrix size] [repetition count]\n"
             << "\t - matrix size, default=1024, max=" << kMaxSize << "\n"
-            << "\t - repetition count, default=1 \n";
+            << "\t - repetition count, default=1, max=" << kMaxRepeatCount << "\n";
 }
 
-int main(int argc, char *argv[]) {
+static int RunSample(int argc, char *argv[]) {
   int exit_code = EXIT_SUCCESS;
   StartProfiling();
   unsigned repeat_count = 1;
   unsigned size = 1024;
   try {
     if (argc > 1) {
-      unsigned temp = std::stoul(argv[1]);
-      size = (temp < kMinSize) ? kMinSize : (temp > kMaxSize) ? kMaxSize : temp;
+      // Clamp while the value is an unsigned long, so the narrowing to unsigned cannot change it
+      const unsigned long temp = std::stoul(argv[1]);
+      size = static_cast<unsigned>(std::clamp<unsigned long>(temp, kMinSize, kMaxSize));
     }
     if (argc > 2) {
-      repeat_count = std::stoul(argv[2]);
+      const unsigned long temp = std::stoul(argv[2]);
+      repeat_count = static_cast<unsigned>(std::clamp<unsigned long>(temp, 1, kMaxRepeatCount));
     }
   } catch (std::invalid_argument const &e) {
     std::cerr << "Error: Invalid argument when processing command line " << e.what() << '\n';
@@ -158,4 +164,17 @@ int main(int argc, char *argv[]) {
   StopProfiling();
 
   return exit_code;
+}
+
+int main(int argc, char *argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception &e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception &e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

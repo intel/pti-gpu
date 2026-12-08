@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <iomanip>
 #include <memory>
 #include <sycl/sycl.hpp>
@@ -418,6 +419,9 @@ const unsigned min_size = 32;
 
 const unsigned default_size = 1024;
 const unsigned default_thread_count = 2;
+// Upper limits for the -r and -w values (the perf tests use up to 1200 repetitions)
+const unsigned max_repetition_per_thread = 100000;
+const unsigned max_warmup_per_thread = 100000;
 const unsigned default_repetition_per_thread = 4;
 const unsigned default_warmup_per_thread = 1;
 
@@ -431,10 +435,10 @@ void Usage(const char* name) {
             << std::endl;
   std::cout << "--repeat [-r]   integer        "
             << "Repetition number per thread, default: " << default_repetition_per_thread
-            << std::endl;
+            << ", max: " << max_repetition_per_thread << std::endl;
   std::cout << "--warmup [-w]   integer        "
             << "Untimed warm-up iterations per thread before the measurement, default: "
-            << default_warmup_per_thread << std::endl;
+            << default_warmup_per_thread << ", max: " << max_warmup_per_thread << std::endl;
   std::cout << "--verbose [-v]                 "
             << "Enable verbose mode to report the app progress, default: off" << std::endl;
 #if !defined(NO_PTI)
@@ -444,6 +448,19 @@ void Usage(const char* name) {
             << std::endl;
 #endif
 }
+
+// Joins all started threads when it leaves its scope, also when a later thread cannot start
+// (std::system_error): destroying a joinable std::thread would call std::terminate().
+struct JoinThreads {
+  std::vector<std::thread>& threads;
+  ~JoinThreads() {
+    for (auto& th : threads) {
+      if (th.joinable()) {
+        th.join();
+      }
+    }
+  }
+};
 
 int main(int argc, char* argv[]) {
   int exit_code = EXIT_SUCCESS;
@@ -484,13 +501,17 @@ int main(int argc, char* argv[]) {
         }
         i++;
         auto temp = std::stoul(argv[i]);
-        repeat_count = (temp < 1) ? 1 : temp;
+        repeat_count = (temp < 1)                           ? 1
+                       : (temp > max_repetition_per_thread) ? max_repetition_per_thread
+                                                            : static_cast<unsigned>(temp);
       } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--warmup") == 0) {
         if (value_missing(i)) {
           return EXIT_FAILURE;
         }
         i++;
-        warmup_count = static_cast<unsigned>(std::stoul(argv[i]));
+        auto temp = std::stoul(argv[i]);
+        warmup_count =
+            (temp > max_warmup_per_thread) ? max_warmup_per_thread : static_cast<unsigned>(temp);
       } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
         // verbosity off makes minimal the sample self output -
         // so profiling output won't be intermixed with the sample output
@@ -590,39 +611,44 @@ int main(int argc, char* argv[]) {
 #endif
     };
 
-    if (thread_count > 1) {
-      std::vector<std::thread> the_threads;
+    // Runs threadFunction in thread_count threads, with `iterations` iterations each. An
+    // exception that leaves a thread would call std::terminate(), so each thread keeps its
+    // exception, and it is rethrown here after all threads end: the catch blocks of main()
+    // then report it.
+    auto run_in_threads = [&](unsigned iterations) {
+      std::vector<std::thread> threads;
+      std::vector<std::exception_ptr> errors(thread_count);
+      threads.reserve(thread_count);
+      {
+        JoinThreads join_at_scope_exit{threads};
+        for (unsigned i = 0; i < thread_count; i++) {
+          threads.emplace_back([&, i]() {
+            try {
+              threadFunction(size, iterations, expected_result);
+            } catch (...) {
+              errors[i] = std::current_exception();
+            }
+          });
+        }
+      }  // all started threads are joined here
+      for (const auto& error : errors) {
+        if (error) {
+          std::rethrow_exception(error);
+        }
+      }
+    };
 
+    if (thread_count > 1) {
       // Warm-up phase: warmup_count iterations per thread - to warm up caches, JIT, the GPU
       // clock and the driver/runtime pools, so that the measurement sees the steady state
-      the_threads.reserve(thread_count);
-      for (unsigned i = 0; i < thread_count && warmup_count > 0; i++) {
-        the_threads.emplace_back(threadFunction, size, warmup_count, expected_result);
+      if (warmup_count > 0) {
+        run_in_threads(warmup_count);
       }
-
-      for (auto& th : the_threads) {
-        if (th.joinable()) {
-          th.join();
-        }
-      }
-
-      // Clear threads from warm-up phase
-      the_threads.clear();
       flush_warm_up_records();
 
-      the_threads.reserve(thread_count);
       // Measurement phase: actual repeat_count iterations per thread
       start = std::chrono::steady_clock::now();
-      for (unsigned i = 0; i < thread_count; i++) {
-        the_threads.emplace_back(threadFunction, size, repeat_count, expected_result);
-      }
-
-      for (auto& th : the_threads) {
-        if (th.joinable()) {
-          th.join();
-        }
-      }
-
+      run_in_threads(repeat_count);
     } else {
       // Warm-up for single-threaded case
       if (warmup_count > 0) {

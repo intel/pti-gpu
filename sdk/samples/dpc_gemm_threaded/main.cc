@@ -11,8 +11,11 @@
 #include <stdarg.h>
 #include <string.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <memory>
 #include <sycl/sycl.hpp>
 #include <thread>
@@ -261,6 +264,7 @@ void ParseBuffer(unsigned char* buf, std::size_t buf_size, std::size_t valid_buf
 const unsigned max_thread_count = 64;
 const unsigned max_size = 8192;
 const unsigned min_size = 32;
+const unsigned max_repetition_per_thread = 100000;
 
 const unsigned default_size = 1024;
 const unsigned default_thread_count = 2;
@@ -276,12 +280,25 @@ void Usage(const char* name) {
             << std::endl;
   std::cout << "--repeat [-r]   integer         "
             << "Repetition number per thread, default: " << default_repetition_per_thread
-            << std::endl;
+            << ", max: " << max_repetition_per_thread << std::endl;
   std::cout << "--verbose [-v]                 "
             << "Enable verbose mode to report the app progress, default: off" << std::endl;
 }
 
-int main(int argc, char* argv[]) {
+// Joins all started threads when it leaves its scope, also when a later thread cannot start
+// (std::system_error): destroying a joinable std::thread would call std::terminate().
+struct JoinThreads {
+  std::vector<std::thread>& threads;
+  ~JoinThreads() {
+    for (auto& th : threads) {
+      if (th.joinable()) {
+        th.join();
+      }
+    }
+  }
+};
+
+static int RunSample(int argc, char* argv[]) {
   int exit_code = EXIT_SUCCESS;
   unsigned thread_count = default_thread_count;
   unsigned repeat_count = default_repetition_per_thread;
@@ -299,8 +316,10 @@ int main(int argc, char* argv[]) {
         thread_count = (temp < 1) ? 1 : (temp > max_thread_count) ? max_thread_count : temp;
       } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--repeat") == 0) {
         i++;
-        auto temp = std::stoul(argv[i]);
-        repeat_count = (temp < 1) ? 1 : temp;
+        // Clamp while the value is an unsigned long, so the narrowing to unsigned cannot change it
+        const unsigned long temp = std::stoul(argv[i]);
+        repeat_count =
+            static_cast<unsigned>(std::clamp<unsigned long>(temp, 1, max_repetition_per_thread));
       } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
         // verbosity off makes minimal the sample self output -
         // so profiling output won't be intermixed with the sample output
@@ -360,15 +379,26 @@ int main(int argc, char* argv[]) {
               << std::endl
               << std::flush;
 
+    // An exception that leaves a thread would call std::terminate(), so each thread keeps its
+    // exception, and it is rethrown after all threads end: the catch blocks below report it.
     std::vector<std::thread> the_threads;
-    for (unsigned i = 0; i < thread_count; i++) {
-      std::thread t = std::thread(threadFunction, size, repeat_count, expected_result);
-      the_threads.push_back(std::move(t));
-    }
-
-    for (auto& th : the_threads) {
-      if (th.joinable()) {
-        th.join();
+    std::vector<std::exception_ptr> errors(thread_count);
+    the_threads.reserve(thread_count);
+    {
+      JoinThreads join_at_scope_exit{the_threads};
+      for (unsigned i = 0; i < thread_count; i++) {
+        the_threads.emplace_back([&, i]() {
+          try {
+            threadFunction(size, repeat_count, expected_result);
+          } catch (...) {
+            errors[i] = std::current_exception();
+          }
+        });
+      }
+    }  // all started threads are joined here
+    for (const auto& error : errors) {
+      if (error) {
+        std::rethrow_exception(error);
       }
     }
     StopTracing();
@@ -386,4 +416,17 @@ int main(int argc, char* argv[]) {
     exit_code = EXIT_FAILURE;
   }
   return exit_code;
+}
+
+int main(int argc, char* argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception& e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception& e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

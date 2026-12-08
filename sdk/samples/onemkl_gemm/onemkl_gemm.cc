@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 // =============================================================
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <oneapi/mkl.hpp>
@@ -147,7 +148,7 @@ void MklGemm(void) {
   free(devC, main_context);
 }
 
-int main() {
+static int RunSample() {
   int exit_code = EXIT_SUCCESS;
 
   try {
@@ -298,4 +299,17 @@ int main() {
   }
   // Flush all the PTI views
   return exit_code;
+}
+
+int main() {
+  try {
+    return RunSample();
+  } catch (const sycl::exception &e) {
+    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+  } catch (const std::exception &e) {
+    std::cerr << "Error: exception: " << e.what() << '\n';
+  } catch (...) {
+    std::cerr << "Error: unknown exception" << '\n';
+  }
+  return EXIT_FAILURE;
 }

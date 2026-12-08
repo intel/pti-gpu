@@ -121,7 +121,7 @@ inline pti_device_handle_t GetDevice(uint32_t device_id) {
 }
 
 inline pti_metrics_group_handle_t FindMetricGroup(pti_device_handle_t device_handle,
-                                                  std::string &group_name,
+                                                  const std::string &group_name,
                                                   pti_metrics_group_type group_type) {
   if (device_handle == nullptr) {
     return nullptr;
@@ -256,7 +256,7 @@ class MetricsProfiler {
       return false;
     }
 
-    std::shared_ptr<spdlog::logger> logger = utils::GetLogStream(log_metrics, std::move(filename));
+    std::shared_ptr<spdlog::logger> logger = utils::GetLogStream(log_metrics, filename);
 
     std::vector<pti_device_properties_t> device_buffer(device_count);
 
@@ -355,8 +355,8 @@ class MetricsProfiler {
   //  if filename is specified, then the library will log calculated data to the specified file
   //  name when Calculate API is called if filename is not specified, the the library will log
   //  calculated data to console when calculate API is called
-  bool ConfigureMetricGroups(std::string &group_name, pti_metrics_group_type group_type,
-                             bool log_data = false, std::string filename = std::string()) {
+  bool ConfigureMetricGroups(const std::string &group_name, pti_metrics_group_type group_type,
+                             bool log_data = false, const std::string &filename = std::string()) {
     // Basic group info
     uint32_t group_count = 1;
 
@@ -365,7 +365,7 @@ class MetricsProfiler {
       utils::SetEnv("PTI_LogToFile", "1");
       std::cout << "Environment variable PTI_LogToFile set to 1" << std::endl;
 
-      if (filename != "") {
+      if (!filename.empty()) {
         utils::SetEnv("PTI_LogFileName", filename.c_str());
         std::cout << "Environment variable PTI_LogFileName set to " << filename << std::endl;
       }
@@ -524,7 +524,7 @@ class MetricsProfiler {
       std::cout << "logging to Filename: " << filename << std::endl;
     }
 
-    std::shared_ptr<spdlog::logger> logger = utils::GetLogStream(log_data, std::move(filename));
+    std::shared_ptr<spdlog::logger> logger = utils::GetLogStream(log_data, filename);
 
     float activePercent = 0.0;
     float stallPercent = 0.0;
