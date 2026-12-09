@@ -342,6 +342,34 @@ pti_result ptiViewEnableRuntimeApiClass(uint32_t enable, pti_api_class api_class
   }
 }
 
+pti_result ptiViewSetApiReportDepth(uint32_t depth) {
+  try {
+    if (!pti::PtiLibHandler::Instance().ViewAvailable() ||
+        !pti::PtiLibHandler::Instance().ptiViewSetApiReportDepth_) {
+      return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+    }
+    return pti::PtiLibHandler::Instance().ptiViewSetApiReportDepth_(depth);
+  } catch (...) {
+    return pti_result::PTI_ERROR_INTERNAL;
+  }
+}
+
+pti_result ptiViewGetApiReportDepth(uint32_t* depth) {
+  try {
+    // The same result for nullptr with every library version; on an error *depth is not changed
+    if (depth == nullptr) {
+      return pti_result::PTI_ERROR_BAD_ARGUMENT;
+    }
+    if (!pti::PtiLibHandler::Instance().ViewAvailable() ||
+        !pti::PtiLibHandler::Instance().ptiViewGetApiReportDepth_) {
+      return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+    }
+    return pti::PtiLibHandler::Instance().ptiViewGetApiReportDepth_(depth);
+  } catch (...) {
+    return pti_result::PTI_ERROR_INTERNAL;
+  }
+}
+
 // Metrics functions
 pti_result ptiMetricsGetDevices(pti_device_properties_t* devices, uint32_t* device_count) {
   try {

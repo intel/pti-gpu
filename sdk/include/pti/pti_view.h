@@ -880,6 +880,69 @@ ptiViewEnableDriverApiClass(uint32_t enable, pti_api_class api_class, pti_api_gr
 pti_result  PTI_EXPORT
 ptiViewEnableRuntimeApiClass(uint32_t enable, pti_api_class api_class, pti_api_group_id group);
 
+/**
+ * @brief Report only the outermost API levels of each call stack (API report depth).
+ *
+ * A call stack has up to 3 API levels, from the top: a SYCL call (PTI_VIEW_SYCL_API), the
+ * Unified Runtime calls inside it (PTI_VIEW_RUNTIME_API) and the Level Zero calls inside those
+ * (PTI_VIEW_DRIVER_API). PTI counts the levels from the top, among the enabled API views, and
+ * reports only the first @p depth levels of each stack.
+ *
+ * The outermost level is the first API call that PTI sees in a stack, so it is not always a
+ * SYCL call. With depth 1:
+ * - a stack that starts with a SYCL call gives only the SYCL record;
+ * - a stack with no SYCL call (for example a direct Unified Runtime call) gives only its
+ *   Unified Runtime record;
+ * - a stack with no SYCL and no Unified Runtime call (a direct Level Zero call) gives its
+ *   Level Zero record.
+ *
+ * Only enabled API calls count as levels: if PTI_VIEW_SYCL_API is not enabled, or an API class
+ * filter (ptiViewEnableRuntimeApiClass(), ptiViewEnableDriverApiClass()) removes a call, the
+ * next reported call below it is the outermost level of the stack.
+ *
+ * - Depth 0 (the default) has no limit: PTI reports all API levels.
+ * - A depth equal to or more than the number of enabled API views also reports all levels.
+ * - To stop the records of an API level completely, disable its view (ptiViewDisable()).
+ *
+ * GPU records (kernels, memory copies, ...) are always reported: their own views control them.
+ * When the stack of a GPU record has a reported API record, the GPU record has the correlation ID
+ * of one of them, so the link from the API call to the GPU work stays complete.
+ *
+ * The depth is a global setting, not per thread, and independent of ptiViewEnable() and
+ * ptiViewDisable(): it can be set before or after them, and it stays until the next call, also
+ * across profiling sessions. With no API view enabled, it has no effect.
+ *
+ * Other threads can make SYCL, Unified Runtime or Level Zero calls at the same time. The new depth
+ * applies to the call stacks that start after the call; stacks already open keep the old depth.
+ *
+ * @note Not implemented yet: it returns PTI_ERROR_NOT_IMPLEMENTED.
+ *
+ * @param depth  the number of the outermost API levels to report: 1, 2, ...; 0 = no limit
+ * @return pti_result
+ * - PTI_SUCCESS (when implemented)
+ * - PTI_ERROR_NOT_IMPLEMENTED (not implemented yet; also when the loaded PTI library does not
+ *   have this function)
+ */
+pti_result PTI_EXPORT
+ptiViewSetApiReportDepth(uint32_t depth);
+
+/**
+ * @brief Return the API report depth set by ptiViewSetApiReportDepth() (0 = no limit).
+ *
+ * On an error, @p depth is not changed.
+ *
+ * @note Not implemented yet: after the check below, it returns PTI_ERROR_NOT_IMPLEMENTED.
+ *
+ * @param depth  [out] the current depth
+ * @return pti_result
+ * - PTI_SUCCESS (when implemented)
+ * - PTI_ERROR_BAD_ARGUMENT when @p depth is nullptr
+ * - PTI_ERROR_NOT_IMPLEMENTED (not implemented yet; also when the loaded PTI library does not
+ *   have this function)
+ */
+pti_result PTI_EXPORT
+ptiViewGetApiReportDepth(uint32_t* depth);
+
 #if defined(__cplusplus)
 }
 #endif

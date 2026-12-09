@@ -340,6 +340,8 @@ class PtiLibHandler {
   decltype(&ptiViewEnableDriverApiClass) ptiViewEnableDriverApiClass_ = nullptr;          // NOLINT
   decltype(&ptiViewEnableRuntimeApi) ptiViewEnableRuntimeApi_ = nullptr;                  // NOLINT
   decltype(&ptiViewEnableRuntimeApiClass) ptiViewEnableRuntimeApiClass_ = nullptr;        // NOLINT
+  decltype(&ptiViewSetApiReportDepth) ptiViewSetApiReportDepth_ = nullptr;                // NOLINT
+  decltype(&ptiViewGetApiReportDepth) ptiViewGetApiReportDepth_ = nullptr;                // NOLINT
 
   decltype(&ptiMetricsConfigureCollection) ptiMetricsConfigureCollection_ = nullptr;      // NOLINT
   decltype(&ptiMetricsStopCollection) ptiMetricsStopCollection_ = nullptr;                // NOLINT
@@ -469,6 +471,8 @@ class PtiLibHandler {
     PTI_VIEW_GET_SYMBOL(ptiViewEnableDriverApiClass);
     PTI_VIEW_GET_SYMBOL(ptiViewEnableRuntimeApi);
     PTI_VIEW_GET_SYMBOL(ptiViewEnableRuntimeApiClass);
+    PTI_VIEW_GET_SYMBOL(ptiViewSetApiReportDepth);
+    PTI_VIEW_GET_SYMBOL(ptiViewGetApiReportDepth);
 
     PTI_VIEW_GET_SYMBOL(ptiMetricsConfigureCollection);
     PTI_VIEW_GET_SYMBOL(ptiMetricsStopCollection);
