@@ -6,6 +6,10 @@ This repository provides tools and a library for collecting performance data
 on Intel(R) Graphics: the unitrace and sysmon tools, and the PTI SDK
 profiling library.
 
+> [!IMPORTANT]
+> The **unitrace** tool in this repository will reach end of life on **February 1, 2027**.
+> For its successor, see the public [Intel VTune Lite repository](https://github.com/intel/vtune-lite).
+
 ## License
 
 Profiling Tools Interfaces for GPU (PTI for GPU) is distributed

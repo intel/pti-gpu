@@ -1,5 +1,9 @@
 # Unified Tracing and Profiling Tool
 
+> [!IMPORTANT]
+> **unitrace will reach end of life on February 1, 2027.**
+> To migrate, see the public [Intel VTune Lite repository](https://github.com/intel/vtune-lite).
+
 ## Introduction
 
 unitrace (command `unitrace`) is a performance tool for Intel(R) oneAPI applications. It traces and profiles host/device activities, interactions, and hardware utilization for
