@@ -199,7 +199,12 @@ class TempRawDataFile {
     std::random_device rand_dev;
     std::mt19937_64 prng(rand_dev());
     std::uniform_int_distribution<uint64_t> rand_num;
-    const auto temp_dir = pti::utils::filesystem::temp_directory_path();
+    std::error_code error;
+    const auto temp_dir = pti::utils::filesystem::temp_directory_path(error);
+    if (error) {
+      SPDLOG_ERROR("{}: failed to get the temporary directory: {}", __FUNCTION__, error.message());
+      return {};
+    }
     const uint32_t pid = ::utils::GetPid();
     const uint32_t tid = ::utils::GetTid();
 
@@ -207,7 +212,12 @@ class TempRawDataFile {
       const auto candidate =
           temp_dir / ("pti_pc_sampling_" + std::to_string(pid) + "_" + std::to_string(tid) + "_" +
                       std::to_string(rand_num(prng)) + ".bin");
-      if (!pti::utils::filesystem::exists(candidate)) {
+      if (!pti::utils::filesystem::exists(candidate, error)) {
+        if (error) {
+          SPDLOG_ERROR("{}: failed to check raw data file {}: {}", __FUNCTION__,
+                       PathForLog(candidate), error.message());
+          return {};
+        }
         return candidate;
       }
 

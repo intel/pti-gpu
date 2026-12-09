@@ -6,17 +6,37 @@
 
 #include "pti/pti_pc_sampling.h"
 
+#include <exception>
+
 #include "pc_sampling/pti_pc_sampling_collector.h"
 #include "pc_sampling/pti_pc_sampling_internal.h"
 #include "pti/pti_metrics.h"
 
-pti_result ptiPcSamplingEnable(pti_pc_sampling_handle_t* handle) {
+namespace {
+
+// Exceptions must not cross the C API boundary; call only from a catch handler.
+pti_result HandleApiException([[maybe_unused]] const char* function) {
+  try {
+    throw;
+  } catch ([[maybe_unused]] const std::exception& e) {
+    SPDLOG_ERROR("{}: caught exception: {}", function, e.what());
+  } catch (...) {
+    SPDLOG_ERROR("{}: caught unknown exception", function);
+  }
+  return PTI_ERROR_INTERNAL;
+}
+
+}  // namespace
+
+pti_result ptiPcSamplingEnable(pti_pc_sampling_handle_t* handle) try {
   return pti::pc_sampling::PtiPcSamplingHandleStorage::Instance().Create(handle);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingConfigure(pti_pc_sampling_handle_t handle,
                                   const pti_device_handle_t* devices, size_t device_count,
-                                  uint32_t sampling_period_ns) {
+                                  uint32_t sampling_period_ns) try {
   const pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -32,10 +52,12 @@ pti_result ptiPcSamplingConfigure(pti_pc_sampling_handle_t handle,
   }
 
   return pti::pc_sampling::ApplyConfiguration(handle, devices, device_count, sampling_period_ns);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingQueryCollectionBufferSize(pti_pc_sampling_handle_t handle,
-                                                  size_t* buffer_size) {
+                                                  size_t* buffer_size) try {
   const pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -48,10 +70,12 @@ pti_result ptiPcSamplingQueryCollectionBufferSize(pti_pc_sampling_handle_t handl
 
   *buffer_size = pti::pc_sampling::GetCollectionBufferSize(handle);
   return PTI_SUCCESS;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingSetCollectionBufferSize(pti_pc_sampling_handle_t handle,
-                                                size_t buffer_size) {
+                                                size_t buffer_size) try {
   const pti_result startable_status = pti::pc_sampling::ValidateStartableHandle(handle);
   if (startable_status != PTI_SUCCESS) {
     return startable_status;
@@ -75,6 +99,8 @@ pti_result ptiPcSamplingSetCollectionBufferSize(pti_pc_sampling_handle_t handle,
 
   handle->collection_buffer_size_ = buffer_size;
   return PTI_SUCCESS;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 namespace {
@@ -124,7 +150,7 @@ pti_result StartConfiguredCollection(pti_pc_sampling_handle_t handle) {
 
 }  // namespace
 
-pti_result ptiPcSamplingStartCollection(pti_pc_sampling_handle_t handle) {
+pti_result ptiPcSamplingStartCollection(pti_pc_sampling_handle_t handle) try {
   const pti_result startable_status = pti::pc_sampling::ValidateStartableHandle(handle);
   if (startable_status != PTI_SUCCESS) {
     return startable_status;
@@ -146,7 +172,13 @@ pti_result ptiPcSamplingStartCollection(pti_pc_sampling_handle_t handle) {
     }
   }
 
-  const pti_result start_status = StartConfiguredCollection(handle);
+  pti_result start_status = PTI_ERROR_INTERNAL;
+  try {
+    start_status = StartConfiguredCollection(handle);
+  } catch (...) {
+    pti::pc_sampling::ClearProfiledDeviceData(handle);
+    start_status = HandleApiException(__FUNCTION__);
+  }
   if (start_status != PTI_SUCCESS && applied_default_configuration) {
     // Leave the handle as the caller found it, so an explicit ptiPcSamplingConfigure
     // is still accepted after a failed implicitly configured start.
@@ -160,9 +192,11 @@ pti_result ptiPcSamplingStartCollection(pti_pc_sampling_handle_t handle) {
   }
 
   return start_status;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
-pti_result ptiPcSamplingStopCollection(pti_pc_sampling_handle_t handle) {
+pti_result ptiPcSamplingStopCollection(pti_pc_sampling_handle_t handle) try {
   const pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -191,11 +225,13 @@ pti_result ptiPcSamplingStopCollection(pti_pc_sampling_handle_t handle) {
   }
 
   return stop_status;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetStallReasons(pti_pc_sampling_handle_t handle,
                                         pti_pc_sampling_stall_reason_info_t* reasons,
-                                        size_t* reason_count) {
+                                        size_t* reason_count) try {
   const pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -235,10 +271,12 @@ pti_result ptiPcSamplingGetStallReasons(pti_pc_sampling_handle_t handle,
   }
 
   return PTI_SUCCESS;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetProfiledDevices(pti_pc_sampling_handle_t handle,
-                                           pti_device_handle_t* devices, size_t* device_count) {
+                                           pti_device_handle_t* devices, size_t* device_count) try {
   const pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -256,11 +294,14 @@ pti_result ptiPcSamplingGetProfiledDevices(pti_pc_sampling_handle_t handle,
   }
 
   return pti::pc_sampling::FillProfiledDevices(handle, devices, device_count);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetObservedKernelHandles(pti_pc_sampling_handle_t handle,
                                                  pti_device_handle_t device,
-                                                 uint64_t* kernel_handles, size_t* kernel_count) {
+                                                 uint64_t* kernel_handles,
+                                                 size_t* kernel_count) try {
   const pti_result handle_status = pti::pc_sampling::ValidateStoppedCollectionHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -283,11 +324,13 @@ pti_result ptiPcSamplingGetObservedKernelHandles(pti_pc_sampling_handle_t handle
   }
 
   return pti::pc_sampling::FillObservedKernelHandles(handle, kernel_handles, kernel_count);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetObservedKernelInfo(pti_pc_sampling_handle_t handle,
                                               pti_device_handle_t device, uint64_t kernel_handle,
-                                              pti_pc_sampling_kernel_info_t* kernel_info) {
+                                              pti_pc_sampling_kernel_info_t* kernel_info) try {
   const pti_result handle_status = pti::pc_sampling::ValidateStoppedCollectionHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -310,6 +353,8 @@ pti_result ptiPcSamplingGetObservedKernelInfo(pti_pc_sampling_handle_t handle,
   }
 
   return pti::pc_sampling::FillObservedKernelInfo(device, handle, kernel_handle, kernel_info);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetSamplesPerInstruction(pti_pc_sampling_handle_t handle,
@@ -317,7 +362,7 @@ pti_result ptiPcSamplingGetSamplesPerInstruction(pti_pc_sampling_handle_t handle
                                                  pti_pc_sampling_instruction_t* instruction_buffer,
                                                  size_t instruction_buffer_count,
                                                  uint64_t* samples_buffer,
-                                                 size_t samples_buffer_count) {
+                                                 size_t samples_buffer_count) try {
   const pti_result handle_status = pti::pc_sampling::ValidateStoppedCollectionHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -342,10 +387,12 @@ pti_result ptiPcSamplingGetSamplesPerInstruction(pti_pc_sampling_handle_t handle
   return pti::pc_sampling::FillSamplesPerInstruction(handle, kernel_handle, instruction_buffer,
                                                      instruction_buffer_count, samples_buffer,
                                                      samples_buffer_count);
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
 pti_result ptiPcSamplingGetDeviceStatus(pti_pc_sampling_handle_t handle, pti_device_handle_t device,
-                                        pti_pc_sampling_device_status_t* device_status) {
+                                        pti_pc_sampling_device_status_t* device_status) try {
   const pti_result handle_status = pti::pc_sampling::ValidateStoppedCollectionHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -371,9 +418,11 @@ pti_result ptiPcSamplingGetDeviceStatus(pti_pc_sampling_handle_t handle, pti_dev
 
   *device_status = device_data;
   return PTI_SUCCESS;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }
 
-pti_result ptiPcSamplingDisable(pti_pc_sampling_handle_t handle) {
+pti_result ptiPcSamplingDisable(pti_pc_sampling_handle_t handle) try {
   pti_result handle_status = pti::pc_sampling::ValidateHandle(handle);
   if (handle_status != PTI_SUCCESS) {
     return handle_status;
@@ -406,4 +455,6 @@ pti_result ptiPcSamplingDisable(pti_pc_sampling_handle_t handle) {
   }
 
   return destroy_result;
+} catch (...) {
+  return HandleApiException(__FUNCTION__);
 }

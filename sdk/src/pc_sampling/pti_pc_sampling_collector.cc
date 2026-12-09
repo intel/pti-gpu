@@ -56,16 +56,21 @@ pti_result PtiPcSamplingDataCollector::Start(uint32_t sampling_period_ns) {
     cleanup_start_failure();
     return PTI_ERROR_INTERNAL;
   }
-  if (!CreateMetricStreamerContext(driver_, &handles_.context)) {
-    cleanup_start_failure();
-    return PTI_ERROR_INTERNAL;
-  }
-  if (!raw_data_.OpenTemp()) {
-    cleanup_start_failure();
-    return PTI_ERROR_INTERNAL;
-  }
+  try {
+    if (!CreateMetricStreamerContext(driver_, &handles_.context)) {
+      cleanup_start_failure();
+      return PTI_ERROR_INTERNAL;
+    }
+    if (!raw_data_.OpenTemp()) {
+      cleanup_start_failure();
+      return PTI_ERROR_INTERNAL;
+    }
 
-  thread_ = std::thread(&PtiPcSamplingDataCollector::StreamerThread, this, sampling_period_ns);
+    thread_ = std::thread(&PtiPcSamplingDataCollector::StreamerThread, this, sampling_period_ns);
+  } catch (...) {
+    cleanup_start_failure();
+    throw;
+  }
 
   {
     std::unique_lock<std::mutex> cv_lock(start_cv_mutex_);
