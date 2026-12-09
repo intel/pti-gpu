@@ -6,6 +6,7 @@
 #ifndef CLIENT_H_
 #define CLIENT_H_
 
+#include <set>
 #include <vector>
 
 #include "pti/pti.h"
@@ -15,6 +16,7 @@
 // Non-empty `device_handles` profiles only the listed devices in explicit mode.
 void StartProfiling(const std::vector<pti_device_handle_t>& device_handles = {});
 
-void StopProfiling();
+// Returns the devices whose collection buffers hold data.
+std::set<pti_device_handle_t> StopProfiling();
 
 #endif  // CLIENT_H_

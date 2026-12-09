@@ -17,6 +17,7 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <string>
 #include <sycl/sycl.hpp>
 #include <vector>
@@ -91,9 +92,10 @@ void PrintRecord(size_t record_index, const pti_metrics_scope_record_t& record,
   }
 }
 
-// Returns the number of records calculated from the buffer
+// Returns the number of records calculated from the buffer; *device is the buffer's device
 size_t ProcessCollectionBuffer(size_t buffer_index,
-                               const pti_metrics_scope_record_metadata_t& metadata) {
+                               const pti_metrics_scope_record_metadata_t& metadata,
+                               pti_device_handle_t* device) {
   std::cout << "\n" << std::string(80, '-') << "\n";
   std::cout << "                    Processing Collection Buffer " << buffer_index << "\n";
   std::cout << std::string(80, '-') << "\n";
@@ -112,6 +114,7 @@ size_t ProcessCollectionBuffer(size_t buffer_index,
               << ", error: " << result << "\n";
     return 0;
   }
+  *device = props._device_handle;
 
   std::cout << "Collection Buffer " << buffer_index << " properties:\n";
   std::cout << "  Device: " << reinterpret_cast<void*>(props._device_handle) << "\n";
@@ -275,7 +278,7 @@ void StartProfiling(const std::vector<pti_device_handle_t>& device_handles) {
   return;
 }
 
-void StopProfiling() {
+std::set<pti_device_handle_t> StopProfiling() {
   // Step 1: Stop metrics collection
   PTI_CHECK_SUCCESS(ptiMetricsScopeStopCollection(scope_handle));
   std::cout << "Scope metrics collection stopped\n";
@@ -294,9 +297,15 @@ void StopProfiling() {
   std::cout << "\nNumber of collection buffers: " << collection_buffer_count << "\n";
 
   size_t total_records = 0;
+  std::set<pti_device_handle_t> devices_with_data;
   for (size_t i = 0; i < collection_buffer_count; ++i) {
     // Calculate before any further ptiMetricsScopeStartCollection, which discards this data
-    total_records += ProcessCollectionBuffer(i, metadata);
+    pti_device_handle_t device = nullptr;
+    const size_t records = ProcessCollectionBuffer(i, metadata, &device);
+    total_records += records;
+    if (records > 0) {
+      devices_with_data.insert(device);
+    }
   }
   if (total_records == 0) {
     std::cout << "No data collected - this might indicate:\n";
@@ -311,5 +320,5 @@ void StopProfiling() {
 
   DisableViews();
 
-  std::cout << "Example completed successfully\n";
+  return devices_with_data;
 }

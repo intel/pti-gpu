@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -33,6 +34,7 @@
 #include "metrics_utils.h"
 #include "pti/pti_metrics_scope.h"
 #include "utils.h"
+#include "utils/test_helpers.h"
 
 struct OverheadTestStats {
   uint64_t total_overhead_ns = 0;
@@ -1231,10 +1233,38 @@ TEST_F(GemmMetricsScopeFixtureTest, ScopeCollectsBeyondQueryPoolCapacity) {
   EXPECT_EQ(ptiMetricsScopeDisable(scope_handle), PTI_SUCCESS);
 }
 
+// Metrics come from ZET_ENABLE_METRICS=1, which ctest sets only when the loader lacks
+// on-demand enabling, or else from ptiMetricsEnable() for the test's lifetime.
+class ScopedMetricsEnable {
+ public:
+  ScopedMetricsEnable() {
+    if (utils::GetEnv("ZET_ENABLE_METRICS") == "1") {
+      enabled_ = true;
+      return;
+    }
+    enabled_by_api_ = (ptiMetricsEnable(nullptr) == PTI_SUCCESS);
+    enabled_ = enabled_by_api_;
+  }
+  ~ScopedMetricsEnable() {
+    if (enabled_by_api_) {
+      ptiMetricsDisable(nullptr);
+    }
+  }
+  ScopedMetricsEnable(const ScopedMetricsEnable&) = delete;
+  ScopedMetricsEnable& operator=(const ScopedMetricsEnable&) = delete;
+  bool Enabled() const { return enabled_; }
+
+ private:
+  bool enabled_ = false;
+  bool enabled_by_api_ = false;
+};
+
 // The scope destroys a profiler without stopping it when a later setup step fails
 TEST(MetricsSlotPool, QueryProfilerDestroyedWhileEnabled) {
-  if (utils::GetEnv("ZET_ENABLE_METRICS") != "1") {
-    GTEST_SKIP() << "ZET_ENABLE_METRICS=1 is required to enumerate metric groups";
+  ScopedMetricsEnable metrics;
+  if (!metrics.Enabled()) {
+    GTEST_SKIP()
+        << "Metrics cannot be enabled: neither ZET_ENABLE_METRICS=1 nor ptiMetricsEnable()";
   }
   ASSERT_EQ(zeInit(ZE_INIT_FLAG_GPU_ONLY), ZE_RESULT_SUCCESS);
 
@@ -1255,12 +1285,60 @@ TEST(MetricsSlotPool, QueryProfilerDestroyedWhileEnabled) {
   profiler.reset();
 }
 
+#if defined(__linux__)
+// From l0_fault_shim.
+extern "C" void PtiL0FaultShimSetFailingCall(const char* call);
+extern "C" unsigned PtiL0FaultShimHitCount(void);
+
+namespace {
+
+constexpr const char* kInjectedResult = "0x78000004";
+
+// Releases the capture on every exit path, including a throw from the workload.
+class StdoutCapture {
+ public:
+  StdoutCapture() { testing::internal::CaptureStdout(); }
+  ~StdoutCapture() {
+    if (active_) {
+      testing::internal::GetCapturedStdout();
+    }
+  }
+  StdoutCapture(const StdoutCapture&) = delete;
+  StdoutCapture& operator=(const StdoutCapture&) = delete;
+  std::string Release() {
+    active_ = false;
+    return testing::internal::GetCapturedStdout();
+  }
+
+ private:
+  bool active_ = true;
+};
+
+size_t CountLinesWithAll(const std::string& output, std::initializer_list<const char*> parts) {
+  std::istringstream lines(output);
+  std::string line;
+  size_t count = 0;
+  while (std::getline(lines, line)) {
+    if (std::all_of(parts.begin(), parts.end(),
+                    [&](const char* part) { return line.find(part) != std::string::npos; })) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+}  // namespace
+#endif  // defined(__linux__)
+
 // A slot is released only once its kernel's data is collected, and nothing
 // appended to this command list ever executes. Every acquisition therefore needs
-// new capacity rather than reuse.
+// new capacity rather than reuse. Once the pools are full, a failed pool creation
+// refuses each further request and is reported in one warning.
 TEST(MetricsSlotPool, AcquiresMoreSlotsThanOnePoolHolds) {
-  if (utils::GetEnv("ZET_ENABLE_METRICS") != "1") {
-    GTEST_SKIP() << "ZET_ENABLE_METRICS=1 is required to enumerate metric groups";
+  ScopedMetricsEnable metrics;
+  if (!metrics.Enabled()) {
+    GTEST_SKIP()
+        << "Metrics cannot be enabled: neither ZET_ENABLE_METRICS=1 nor ptiMetricsEnable()";
   }
   ASSERT_EQ(zeInit(ZE_INIT_FLAG_GPU_ONLY), ZE_RESULT_SUCCESS);
 
@@ -1286,6 +1364,12 @@ TEST(MetricsSlotPool, AcquiresMoreSlotsThanOnePoolHolds) {
   constexpr uint64_t kSlotsToAcquire = 2ULL * kMetricPoolEventCount;
   uint64_t first_failure = kSlotsToAcquire;
   pti_result failure_result = PTI_SUCCESS;
+#if defined(__linux__)
+  constexpr uint64_t kRequestsWhilePoolCreateFails = 5;
+  std::vector<pti_result> growth_results;
+  std::string growth_output;
+  unsigned growth_hits = 0;
+#endif
 
   {
     PtiQueryMetricsProfiler profiler(static_cast<pti_device_handle_t>(device),
@@ -1302,6 +1386,22 @@ TEST(MetricsSlotPool, AcquiresMoreSlotsThanOnePoolHolds) {
       }
     }
 
+#if defined(__linux__)
+    if (first_failure == kSlotsToAcquire) {
+      PtiL0FaultShimSetFailingCall("zetMetricQueryPoolCreate");
+      {
+        StdoutCapture capture;
+        for (uint64_t i = 0; i < kRequestsWhilePoolCreateFails; ++i) {
+          growth_results.push_back(
+              profiler.HandleKernelAppendEnter(cmd_list, device, kSlotsToAcquire + i));
+        }
+        growth_output = capture.Release();
+      }
+      growth_hits = PtiL0FaultShimHitCount();
+      PtiL0FaultShimSetFailingCall(nullptr);
+    }
+#endif
+
     EXPECT_EQ(profiler.StopProfiling(), PTI_SUCCESS);
 
     // The command list references every query appended into it, so it has to go
@@ -1316,7 +1416,182 @@ TEST(MetricsSlotPool, AcquiresMoreSlotsThanOnePoolHolds) {
       << "slot acquisition failed at operation " << first_failure << " of " << kSlotsToAcquire
       << " with result " << static_cast<int>(failure_result) << "; a single pool holds "
       << kMetricPoolEventCount;
+
+#if defined(__linux__)
+  if (first_failure == kSlotsToAcquire) {
+    ASSERT_GT(growth_hits, 0u) << "the profiler never tried to grow, so nothing was injected";
+    ASSERT_EQ(growth_results.size(), kRequestsWhilePoolCreateFails);
+    for (const pti_result result : growth_results) {
+      EXPECT_EQ(result, PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION);
+    }
+    EXPECT_EQ(
+        CountLinesWithAll(growth_output, {"warning", "zetMetricQueryPoolCreate", kInjectedResult}),
+        1u)
+        << "expected one warning naming zetMetricQueryPoolCreate and " << kInjectedResult
+        << "; output:\n"
+        << growth_output;
+  }
+#endif
 }
+
+#if defined(__linux__)
+
+class MetricsScopeStartFailureTest : public GemmMetricsScopeFixtureTest,
+                                     public ::testing::WithParamInterface<const char*> {
+ protected:
+  void TearDown() override {
+    PtiL0FaultShimSetFailingCall(nullptr);
+    GemmMetricsScopeFixtureTest::TearDown();
+  }
+
+  // What the scope reports for the device's buffer after the failed start.
+  struct BufferReport {
+    size_t buffer_count = 0;
+    size_t records = 0;
+    pti_result calculate_result = PTI_SUCCESS;
+  };
+
+  // Collects on device 0 while GetParam() fails; captures stdout.
+  void CollectWhileCallFails(std::string* output, unsigned* hits, BufferReport* report) {
+    pti_scope_collection_handle_t scope_handle = nullptr;
+    ASSERT_EQ(ptiMetricsScopeEnable(&scope_handle), PTI_SUCCESS);
+
+    pti_device_handle_t device = devices.at(0)._handle;
+    auto metric_names = std::array{"GpuTime", "GpuCoreClocks"};
+    EXPECT_EQ(
+        ptiMetricsScopeConfigure(scope_handle, PTI_METRICS_SCOPE_AUTO_KERNEL, &device, 1,
+                                 metric_names.data(), static_cast<uint32_t>(metric_names.size())),
+        PTI_SUCCESS);
+    auto match = FindSyclDeviceForPtiHandle(device);
+    EXPECT_TRUE(match.has_value()) << "Could not map pti_device_handle to sycl::device";
+
+    PtiL0FaultShimSetFailingCall(GetParam());
+    pti_result start_result = PTI_SUCCESS;
+    pti_result stop_result = PTI_SUCCESS;
+    {
+      // Assert only after release: failures would print into the capture.
+      StdoutCapture capture;
+      start_result = ptiMetricsScopeStartCollection(scope_handle);
+      if (match.has_value()) {
+        RunGemm(64, 2, &(*match));
+      }
+      stop_result = ptiMetricsScopeStopCollection(scope_handle);
+      *output = capture.Release();
+    }
+    *hits = PtiL0FaultShimHitCount();
+    PtiL0FaultShimSetFailingCall(nullptr);
+    EXPECT_EQ(start_result, PTI_SUCCESS);
+    EXPECT_EQ(stop_result, PTI_SUCCESS);
+    EXPECT_EQ(ptiMetricsScopeGetCollectionBuffersCount(scope_handle, &report->buffer_count),
+              PTI_SUCCESS);
+    if (report->buffer_count == 1) {
+      void* buffer = nullptr;
+      size_t buffer_size = 0;
+      EXPECT_EQ(ptiMetricsScopeGetCollectionBuffer(scope_handle, 0, &buffer, &buffer_size),
+                PTI_SUCCESS);
+      size_t required_size = 0;
+      EXPECT_EQ(ptiMetricsScopeQueryMetricsBufferSize(scope_handle, buffer, &required_size,
+                                                      &report->records),
+                PTI_SUCCESS);
+      size_t calculated = 0;
+      report->calculate_result =
+          ptiMetricsScopeCalculateMetrics(scope_handle, buffer, nullptr, 0, &calculated);
+    }
+
+    EXPECT_EQ(ptiMetricsScopeDisable(scope_handle), PTI_SUCCESS);
+  }
+};
+
+TEST_P(MetricsScopeStartFailureTest, WarningNamesFailingCallAndResult) {
+  if (devices.empty()) {
+    GTEST_SKIP() << "No devices available";
+  }
+  std::string output;
+  unsigned hits = 0;
+  BufferReport report;
+  CollectWhileCallFails(&output, &hits, &report);
+
+  ASSERT_GT(hits, 0u) << GetParam() << " was never called, so nothing was injected";
+  EXPECT_GT(CountLinesWithAll(output, {"-warning-", GetParam(), kInjectedResult}), 0u)
+      << "no warning names " << GetParam() << " and " << kInjectedResult << "; output:\n"
+      << output;
+  EXPECT_EQ(output.find("likely held by another process"), std::string::npos) << output;
+  // The profiled device keeps its (empty) buffer, which reports that collection could not start.
+  ASSERT_EQ(report.buffer_count, 1u);
+  EXPECT_EQ(report.records, 0u) << GetParam() << " failed, but " << report.records
+                                << " records were collected";
+  EXPECT_EQ(report.calculate_result, PTI_ERROR_METRICS_ENABLE_FAILED);
+}
+
+INSTANTIATE_TEST_SUITE_P(StartPathCalls, MetricsScopeStartFailureTest,
+                         ::testing::Values("zetMetricQueryPoolCreate",
+                                           "zetContextActivateMetricGroups"));
+
+struct StartPathFailure {
+  const char* call;
+  pti_result expected;
+};
+
+// Without this, gtest prints the parameter as raw bytes.
+void PrintTo(const StartPathFailure& failure, std::ostream* os) { *os << failure.call; }
+
+class MetricsProfilerStartFailureTest : public ::testing::TestWithParam<StartPathFailure> {};
+
+// No SYCL work runs here, so failing zeEventPoolCreate cannot break the runtime.
+TEST_P(MetricsProfilerStartFailureTest, StartProfilingReportsFailingCall) {
+  ScopedMetricsEnable metrics;
+  if (!metrics.Enabled()) {
+    GTEST_SKIP()
+        << "Metrics cannot be enabled: neither ZET_ENABLE_METRICS=1 nor ptiMetricsEnable()";
+  }
+  ASSERT_EQ(zeInit(ZE_INIT_FLAG_GPU_ONLY), ZE_RESULT_SUCCESS);
+
+  ze_device_handle_t device = utils::ze::GetGpuDevice(0);
+  if (device == nullptr) {
+    GTEST_SKIP() << "No GPU device available";
+  }
+  zet_metric_group_handle_t metric_group = FindEventBasedMetricGroup(device);
+  if (metric_group == nullptr) {
+    GTEST_SKIP() << "No event-based metric group on this device";
+  }
+
+  pti_result start_result = PTI_SUCCESS;
+  std::string output;
+  unsigned hits = 0;
+  {
+    // Constructed first: the constructor also calls zetMetricGroupGetProperties.
+    PtiQueryMetricsProfiler profiler(static_cast<pti_device_handle_t>(device),
+                                     static_cast<pti_metrics_group_handle_t>(metric_group));
+    PtiL0FaultShimSetFailingCall(GetParam().call);
+    {
+      StdoutCapture capture;
+      start_result = profiler.StartProfiling(false);
+      output = capture.Release();
+    }
+    hits = PtiL0FaultShimHitCount();
+    PtiL0FaultShimSetFailingCall(nullptr);
+  }
+
+  ASSERT_GT(hits, 0u) << GetParam().call << " was never called, so nothing was injected";
+  EXPECT_EQ(start_result, GetParam().expected);
+  EXPECT_EQ(CountLinesWithAll(output, {"warning", GetParam().call, kInjectedResult}), 1u)
+      << "expected one warning naming " << GetParam().call << " and " << kInjectedResult
+      << "; output:\n"
+      << output;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    StartPathCalls, MetricsProfilerStartFailureTest,
+    ::testing::Values(StartPathFailure{"zetMetricGroupGetProperties",
+                                       PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION},
+                      StartPathFailure{"zetMetricQueryPoolCreate", PTI_ERROR_DRIVER},
+                      StartPathFailure{"zeEventPoolCreate", PTI_ERROR_DRIVER},
+                      StartPathFailure{"zetContextActivateMetricGroups",
+                                       PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION}),
+    [](const ::testing::TestParamInfo<StartPathFailure>& info) {
+      return std::string(info.param.call);
+    });
+#endif  // defined(__linux__)
 
 // Test buffer access with invalid indices
 TEST_F(GemmMetricsScopeFixtureTest, ScopeInvalidBufferIndex) {

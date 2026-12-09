@@ -1417,10 +1417,18 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
   }
 
  private:
+  // A failed Level Zero call, kept only for the caller's message.
+  struct LevelZeroFailure {
+    const char *call = nullptr;
+    uint32_t result = 0;
+  };
+
   // Add one query pool and one event pool, each backing kMetricPoolEventCount
-  // slots. Caller holds query_injection_mutex_.
-  bool AddPoolChunk(ze_device_handle_t device,
-                    const std::shared_ptr<pti_metrics_device_descriptor_t> &desc) {
+  // slots. Does not log: on failure the caller reports *failure.
+  // Caller holds query_injection_mutex_.
+  pti_result AddPoolChunk(ze_device_handle_t device,
+                          const std::shared_ptr<pti_metrics_device_descriptor_t> &desc,
+                          LevelZeroFailure *failure) {
     zet_metric_query_pool_desc_t query_pool_desc = {};
     query_pool_desc.stype = ZET_STRUCTURE_TYPE_METRIC_QUERY_POOL_DESC;
     query_pool_desc.pNext = nullptr;
@@ -1431,9 +1439,8 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
     ze_result_t status = zetMetricQueryPoolCreate(desc->context_, device, desc->metrics_group_,
                                                   &query_pool_desc, &query_pool);
     if (status != ZE_RESULT_SUCCESS) {
-      SPDLOG_DEBUG("AddPoolChunk: zetMetricQueryPoolCreate failed: 0x{:x}",
-                   static_cast<unsigned int>(status));
-      return false;
+      *failure = {"zetMetricQueryPoolCreate", static_cast<uint32_t>(status)};
+      return PTI_ERROR_DRIVER;
     }
 
     const ze_event_pool_desc_t event_pool_desc = {ZE_STRUCTURE_TYPE_EVENT_POOL_DESC, nullptr,
@@ -1442,10 +1449,9 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
     ze_event_pool_handle_t event_pool = nullptr;
     status = zeEventPoolCreate(desc->context_, &event_pool_desc, 1, &device, &event_pool);
     if (status != ZE_RESULT_SUCCESS) {
-      SPDLOG_DEBUG("AddPoolChunk: zeEventPoolCreate failed: 0x{:x}",
-                   static_cast<unsigned int>(status));
       zetMetricQueryPoolDestroy(query_pool);
-      return false;
+      *failure = {"zeEventPoolCreate", static_cast<uint32_t>(status)};
+      return PTI_ERROR_DRIVER;
     }
 
     desc->query_pool_chunks_.push_back(query_pool);
@@ -1453,7 +1459,7 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
     SPDLOG_DEBUG("AddPoolChunk: chunk {} of {} slots added for device {}",
                  desc->query_pool_chunks_.size(), kMetricPoolEventCount,
                  static_cast<void *>(device));
-    return true;
+    return PTI_SUCCESS;
   }
 
   // Reuse a free slot, else take the next one from the pools, adding a pool when
@@ -1469,14 +1475,15 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
 
     const size_t slot_index = desc->all_slots_.size();
     const size_t capacity = desc->query_pool_chunks_.size() * kMetricPoolEventCount;
-    if (slot_index >= capacity && !AddPoolChunk(device, desc)) {
+    LevelZeroFailure failure;
+    if (slot_index >= capacity && AddPoolChunk(device, desc, &failure) != PTI_SUCCESS) {
       // Warn once per profiler: skipping silently is indistinguishable from a
       // workload that ran no kernels.
       if (!exhaustion_reported_.exchange(true)) {
         SPDLOG_WARN(
             "Metrics scope: {} query slots on device {} are in flight and no further pool could "
-            "be added; metrics are skipped for further concurrent scopes",
-            slot_index, static_cast<void *>(device));
+            "be added ({} failed: 0x{:x}); metrics are skipped for further concurrent scopes",
+            slot_index, static_cast<void *>(device), failure.call, failure.result);
       }
       return MetricQuerySlot{nullptr, nullptr};
     }
@@ -1575,7 +1582,8 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
       // Activate metric groups for the device
       status = zetContextActivateMetricGroups(desc->context_, device, 1, &desc->metrics_group_);
       if (status != ZE_RESULT_SUCCESS) {
-        SPDLOG_DEBUG("InitializeQueryResources: Failed to activate metric groups:");
+        SPDLOG_WARN("zetContextActivateMetricGroups failed for device {}: 0x{:x}",
+                    static_cast<void *>(device), static_cast<unsigned int>(status));
         return PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION;
       }
 
@@ -1617,8 +1625,8 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
     group_props.stype = ZET_STRUCTURE_TYPE_METRIC_GROUP_PROPERTIES;
     status = zetMetricGroupGetProperties(desc->metrics_group_, &group_props);
     if (status != ZE_RESULT_SUCCESS) {
-      SPDLOG_DEBUG("CreateQueryEventPool - Failed to get metric group properties: {:#x}",
-                   static_cast<unsigned int>(status));
+      SPDLOG_WARN("zetMetricGroupGetProperties failed for device {}: 0x{:x}",
+                  static_cast<void *>(device), static_cast<unsigned int>(status));
       return PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION;
     }
 
@@ -1642,10 +1650,12 @@ class PtiQueryMetricsProfiler : public PtiMetricsProfiler {
       return PTI_SUCCESS;
     }
 
-    if (!AddPoolChunk(device, desc)) {
-      SPDLOG_DEBUG("CreateQueryEventPool: Failed to create the first pool chunk for device {}",
-                   static_cast<void *>(device));
-      return PTI_ERROR_METRICS_BAD_COLLECTION_CONFIGURATION;
+    LevelZeroFailure failure;
+    const pti_result chunk_result = AddPoolChunk(device, desc, &failure);
+    if (chunk_result != PTI_SUCCESS) {
+      SPDLOG_WARN("{} failed for device {}: 0x{:x}", failure.call, static_cast<void *>(device),
+                  failure.result);
+      return chunk_result;
     }
 
     return PTI_SUCCESS;

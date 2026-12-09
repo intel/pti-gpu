@@ -1096,7 +1096,7 @@ inline PtiQueryMetricsProfiler* CreateProfilerForDevice(pti_scope_collection_han
   if (start_res != PTI_SUCCESS) {
     SPDLOG_WARN(
         "CreateProfilerForDevice: StartProfiling failed for device {} ({}); "
-        "skipping metrics for this device (likely held by another process)",
+        "skipping metrics for this device",
         static_cast<void*>(device), ptiResultTypeToString(start_res));
     MarkDeviceFailed(scope, device);
     return nullptr;

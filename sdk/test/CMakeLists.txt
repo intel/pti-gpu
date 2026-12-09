@@ -366,6 +366,12 @@ if(HAVE_SYCL)
 
 
 
+  # Relies on ELF symbol interposition.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(l0_fault_shim SHARED test_libs/l0_fault_shim.c)
+    target_link_libraries(l0_fault_shim PRIVATE LevelZero::headers ${CMAKE_DL_LIBS})
+  endif()
+
   add_executable(metrics_scope_gemm_suite metrics_scope_gemm.cc)
   target_include_directories(
     metrics_scope_gemm_suite
@@ -383,7 +389,9 @@ if(HAVE_SYCL)
 
   target_compile_definitions(metrics_scope_gemm_suite PUBLIC PTI_LEVEL_ZERO=1)
 
-  target_link_libraries(metrics_scope_gemm_suite PUBLIC spdlog::spdlog
+  # l0_fault_shim first, so it shadows the loader.
+  target_link_libraries(metrics_scope_gemm_suite PUBLIC
+    $<$<TARGET_EXISTS:l0_fault_shim>:l0_fault_shim> spdlog::spdlog
     GTest::gtest_main Pti::pti_view LevelZero::level-zero LevelZero::level-zero-ext ${FS_LIB})
 
   add_executable(metrics_scope_buffer_handler_suite metrics_scope_buffer_handler.cc)
@@ -751,14 +759,34 @@ if(HAVE_SYCL)
         LABELS "metrics"
         LABELS "hw-metrics-multi-thread")
 
+  # The start-failure tests inject Level Zero failures; register them separately so they also
+  # get the error-path label. TEST_FILTER needs CMake 3.22.
+  set(PTI_SCOPE_ERROR_PATH_FILTER "*StartFailureTest*")
+  set(PTI_SCOPE_MAIN_FILTER_ARGS)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
+    set(PTI_SCOPE_MAIN_FILTER_ARGS TEST_FILTER "-${PTI_SCOPE_ERROR_PATH_FILTER}")
+  endif()
   gtest_discover_tests(
     metrics_scope_gemm_suite
+    ${PTI_SCOPE_MAIN_FILTER_ARGS}
     DISCOVERY_TIMEOUT 60
     PROPERTIES
        ${PTI_METRIC_TEST_PROPS}
        LABELS "functional"
        LABELS "metrics"
        LABELS "hw-metrics-scope")
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
+    gtest_discover_tests(
+      metrics_scope_gemm_suite
+      TEST_FILTER "${PTI_SCOPE_ERROR_PATH_FILTER}"
+      DISCOVERY_TIMEOUT 60
+      PROPERTIES
+         ${PTI_METRIC_TEST_PROPS}
+         LABELS "functional"
+         LABELS "metrics"
+         LABELS "hw-metrics-scope"
+         LABELS "error-path")
+  endif()
 
   gtest_discover_tests(
     metrics_scope_buffer_handler_suite
@@ -1318,6 +1346,9 @@ if(PTI_BUILD_SAMPLES AND HAVE_SYCL)
     run-metrics-scope PROPERTIES ENVIRONMENT "ZET_ENABLE_METRICS=1" LABELS
     "functional;samples;metrics;hw-metrics-scope"
     SKIP_REGULAR_EXPRESSION "PTI_ERROR_METRICS_SCOPE_DEVICE_TYPE_NOT_UNIFORM")
+
+  # Metrics Scope tests that run the metrics_scope sample.
+  add_subdirectory(metrics_scope)
 
   set_tests_properties(
     run-metrics-perf PROPERTIES ENVIRONMENT "ZET_ENABLE_METRICS=1" LABELS

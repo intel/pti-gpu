@@ -217,6 +217,26 @@ static ParsedDeviceIndices ParseDeviceIndices(const std::string &csv, size_t num
   return result;
 }
 
+// Reports each profiled device the workload ran on that produced no data.
+static bool EveryProfiledDeviceHasData(const std::vector<sycl::device> &workload_devices,
+                                       bool profile_auto,
+                                       const std::vector<pti_device_handle_t> &profiled_handles,
+                                       const std::set<pti_device_handle_t> &devices_with_data) {
+  bool all_have_data = true;
+  for (const auto &dev : workload_devices) {
+    pti_device_handle_t handle = GetPtiHandleFromSyclDevice(dev);
+    const bool profiled =
+        profile_auto || std::find(profiled_handles.begin(), profiled_handles.end(), handle) !=
+                            profiled_handles.end();
+    if (profiled && devices_with_data.count(handle) == 0) {
+      std::cerr << "Error: kernels ran on profiled device " << handle
+                << ", but no metrics were collected\n";
+      all_have_data = false;
+    }
+  }
+  return all_have_data;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -381,8 +401,17 @@ int main(int argc, char *argv[]) {
     std::cout << "[PTI_MP] collection_window_stop_ns=" << collection_stop_wall_ns << '\n';
     std::cout.flush();
 
-    StopProfiling();
+    const std::set<pti_device_handle_t> devices_with_data = StopProfiling();
 
+    if (exit_code == EXIT_SUCCESS &&
+        !EveryProfiledDeviceHasData(workload_sycl_devices, profile_auto, pti_handles,
+                                    devices_with_data)) {
+      exit_code = EXIT_FAILURE;
+    }
+
+    if (exit_code == EXIT_SUCCESS) {
+      std::cout << "Example completed successfully\n";
+    }
     return exit_code;
   } catch (const std::exception &e) {
     // stdio, not iostream: MSVC's operator<< can rethrow out of main
