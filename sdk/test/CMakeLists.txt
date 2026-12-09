@@ -1001,6 +1001,7 @@ endif()
 
 add_subdirectory(graph)
 add_subdirectory(sycl_api)
+add_subdirectory(api_report_depth)
 
 if (HAVE_SYCL AND TARGET unified-runtime::loader)
 

@@ -11,6 +11,7 @@
 #include <array>
 #include <unordered_map>
 
+#include "api_views_state.h"
 #include "internal_helper.h"
 #include "pti/pti_callback.h"
 #include "sycl_api_names.h"
@@ -460,10 +461,11 @@ pti_result ptiViewEnableRuntimeApiClass(uint32_t enable, pti_api_class pti_class
   return status;
 }
 
-// API report depth: not implemented yet (PTI-449)
-pti_result ptiViewSetApiReportDepth([[maybe_unused]] uint32_t depth) {
+// API report depth (PTI-449): a global setting
+pti_result ptiViewSetApiReportDepth(uint32_t depth) {
   SPDLOG_DEBUG("In {}, depth: {}", __func__, depth);
-  return pti_result::PTI_ERROR_NOT_IMPLEMENTED;
+  api_report_settings.SetDepth(depth);  // global setting, independent of the views
+  return pti_result::PTI_SUCCESS;
 }
 
 pti_result ptiViewGetApiReportDepth(uint32_t* depth) {
@@ -471,7 +473,8 @@ pti_result ptiViewGetApiReportDepth(uint32_t* depth) {
   if (depth == nullptr) {
     return pti_result::PTI_ERROR_BAD_ARGUMENT;
   }
-  return pti_result::PTI_ERROR_NOT_IMPLEMENTED;  // *depth is not changed on an error
+  *depth = api_report_settings.Load().depth;
+  return pti_result::PTI_SUCCESS;
 }
 
 // Enable/Disable driver APIs tracing specified by pti_class across specified api group(s).

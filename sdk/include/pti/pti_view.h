@@ -54,6 +54,24 @@ typedef enum _pti_view_kind {
 PTI_STATIC_ASSERT(sizeof(pti_view_kind) == sizeof(uint32_t), "pti_view_kind enum should be equal to size of uint32_t");
 
 /**
+ * @page pti_correlation_ids Correlation IDs
+ *
+ * The _correlation_id field links the API records (SYCL, Unified Runtime, Level Zero) with the GPU
+ * records (kernels, memory copies, ...) and the synchronization records that they cause.
+ *
+ * - A GPU or synchronization record has the ID of the Level Zero call that caused it.
+ * - A SYCL or Unified Runtime record has the ID of one Level Zero call inside it, preferably one
+ *   that creates GPU work. When one call makes several GPU operations, the others keep their own
+ *   IDs: a tool links them by thread and time.
+ * - With an API report depth (ptiViewSetApiReportDepth()), the GPU and synchronization records of
+ *   calls that are not reported have the ID of a reported API record around them, when there is
+ *   one.
+ * - Graphs: each execution of a native Graph has a new ID, shared by its records.
+ *
+ * The way PTI selects the ID inside an API call can change between releases.
+ */
+
+/**
  * @brief Synchronization types:
  *                             Type marked as *_GPU_* note the synchronization start/complete on device (e.g Barriers).
  *                             Type marked as *_HOST_* note the synchronization start/end on host (e.g. Fence).
@@ -915,13 +933,10 @@ ptiViewEnableRuntimeApiClass(uint32_t enable, pti_api_class api_class, pti_api_g
  * Other threads can make SYCL, Unified Runtime or Level Zero calls at the same time. The new depth
  * applies to the call stacks that start after the call; stacks already open keep the old depth.
  *
- * @note Not implemented yet: it returns PTI_ERROR_NOT_IMPLEMENTED.
- *
  * @param depth  the number of the outermost API levels to report: 1, 2, ...; 0 = no limit
  * @return pti_result
- * - PTI_SUCCESS (when implemented)
- * - PTI_ERROR_NOT_IMPLEMENTED (not implemented yet; also when the loaded PTI library does not
- *   have this function)
+ * - PTI_SUCCESS
+ * - PTI_ERROR_NOT_IMPLEMENTED when the loaded PTI library does not have this function
  */
 pti_result PTI_EXPORT
 ptiViewSetApiReportDepth(uint32_t depth);
@@ -931,14 +946,11 @@ ptiViewSetApiReportDepth(uint32_t depth);
  *
  * On an error, @p depth is not changed.
  *
- * @note Not implemented yet: after the check below, it returns PTI_ERROR_NOT_IMPLEMENTED.
- *
  * @param depth  [out] the current depth
  * @return pti_result
- * - PTI_SUCCESS (when implemented)
+ * - PTI_SUCCESS
  * - PTI_ERROR_BAD_ARGUMENT when @p depth is nullptr
- * - PTI_ERROR_NOT_IMPLEMENTED (not implemented yet; also when the loaded PTI library does not
- *   have this function)
+ * - PTI_ERROR_NOT_IMPLEMENTED when the loaded PTI library does not have this function
  */
 pti_result PTI_EXPORT
 ptiViewGetApiReportDepth(uint32_t* depth);

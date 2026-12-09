@@ -769,6 +769,7 @@ LEVEL_ZERO_GPU_SYNC_OPERATIONS = [
 ]
 LEVEL_ZERO_SYNC_OPERATIONS = [
     "zeCommandListHostSynchronize",
+    "zeDeviceSynchronize",
     "zeCommandQueueSynchronize",
     "zeEventHostSynchronize",
     "zeFenceHostSynchronize",
@@ -798,10 +799,35 @@ def gen_enter_callback(f, func, synchronize_func_list_on_enter, km_rt_func_list)
     # Each Level Zero call has its own correlation ID, made at the enter point: the GPU operations
     # of the call take it in the enter callbacks below. A Level Zero operation gives its ID to the
     # SYCL or UR call around it (PTI-592, see unikernel.h).
-    f.write("  ze_call_cid = UniCorrId::GetUniCorrId();\n")
+    # EnterZeCallCid (unikernel.h): the own ID, or in API report depth mode the ID of the
+    # reported frame; a Level Zero operation also gives its ID to the frames around it.
     priority = get_level_zero_operation_priority(func, km_rt_func_list)
-    if priority != "":
-        f.write("  AdoptOperationCid(ze_call_cid, " + priority + ");\n")
+    if priority == "":
+        priority = "ZeOperationPriority::kNone"
+    # With a depth set, a call whose Level Zero record is not reported (view off, or removed by a
+    # driver API class filter) takes the ID of its reported frame, as a hidden call does. The
+    # filter state is read only then (1 atomic load when the depth has no limit).
+    f.write("  bool ze_record_reported = true;\n")
+    f.write("  if (CurrentApiReportDepth() != 0) {\n")
+    f.write("    uint32_t id_enabled = 1;\n")
+    f.write("    {\n")
+    f.write(
+        "      const std::lock_guard<std::mutex> lock(levelzero_set_granularity_map_mtx);\n"
+    )
+    f.write("      id_enabled = pti_api_id_driver_levelzero_state[" + func + "_id];\n")
+    f.write("    }\n")
+    f.write(
+        "    ze_call_filter = id_enabled ? ApiFilterState::kKeeps : ApiFilterState::kRemoves;\n"
+    )
+    f.write(
+        "    ze_record_reported = collector->cb_enabled_.fcallback &&\n"
+        "        (CurrentApiViews() & kApiViewDriverBit) != 0 &&\n"
+        "        collector->fcallback_ != nullptr &&\n"
+        "        ((collector->trace_all_env_value > 0) ||\n"
+        "         ((collector->trace_all_env_value < 0) && id_enabled));\n"
+    )
+    f.write("  }\n")
+    f.write("  ze_call_cid = EnterZeCallCid(" + priority + ", ze_record_reported);\n")
     if func in synchronize_func_list_on_enter:
         f.write("  std::vector<uint64_t> kids;\n")
 
@@ -861,6 +887,9 @@ def gen_exit_callback(
     # The ID that the enter callback made. A new ID only when the enter callback did not run.
     f.write("  [[maybe_unused]] const uint32_t api_cid = CurrentZeCallCid();\n")
     f.write("  ze_call_cid = 0;\n")
+    # The filter state of the enter point: read and reset on every path (also the early returns)
+    f.write("  [[maybe_unused]] const ApiFilterState enter_filter = ze_call_filter;\n")
+    f.write("  ze_call_filter = ApiFilterState::kNotRead;\n")
 
     cb = get_kernel_tracing_callback("OnExit" + func[2:])
 
@@ -879,6 +908,8 @@ def gen_exit_callback(
         f.write("  }\n")
 
     if func in synchronization_viewkind_api_list:
+        # A call with no Level Zero record of its own already has the ID of its reported frame
+        # (EnterZeCallCid), so its synchronization record links to a reported record.
         f.write("  uint64_t synch_corrid = api_cid;\n")
 
     if cb != "":
@@ -931,8 +962,11 @@ def gen_exit_callback(
             + "_id, &api_name) == pti_result::PTI_SUCCESS);\n"
         )
         f.write("  assert(std::strcmp(api_name, " + '"' + func + '") == 0);\n')
+        # With a depth set, the enter callback read the filter already (enter_filter)
         f.write("  uint32_t id_enabled=1;\n")
-        f.write("  {\n")
+        f.write("  if (enter_filter != ApiFilterState::kNotRead) {\n")
+        f.write("    id_enabled = (enter_filter == ApiFilterState::kKeeps) ? 1 : 0;\n")
+        f.write("  } else {\n")
         f.write(
             "    const std::lock_guard<std::mutex> lock(levelzero_set_granularity_map_mtx);\n"
         )

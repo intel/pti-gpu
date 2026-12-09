@@ -34,6 +34,7 @@
 #include "sycl_collector.h"
 #endif
 
+#include "external_mapped_ids.h"
 #include "itt_collector.h"
 #include "overhead_kinds.h"
 #include "pti_string_pool.h"
@@ -1027,31 +1028,14 @@ inline void GetDeviceId(char* buf, const ze_pci_ext_properties_t& pci_prop_) {
                 pci_prop_.address.bus, pci_prop_.address.device, pci_prop_.address.function);
 }
 
-// The correlation IDs that got external correlation records last on this thread. The SYCL, UR and
-// Level Zero records of 1 operation can share 1 ID (see unikernel.h), and each of them asks for the
-// external correlation records of that ID: only the first one makes them. The records of 1
-// operation come on the same thread within a short time, so a small ring is enough. A plain array:
-// thread_local state that PTI callbacks write must have no destructor.
-inline constexpr size_t kRecentExternalMappedIds = 16;
-inline thread_local uint32_t recent_external_mapped_ids[kRecentExternalMappedIds] = {};
-inline thread_local size_t recent_external_mapped_next = 0;
-
-// True when the external correlation records of this ID were made already on this thread; else
-// remembers the ID and returns false
-inline bool ExternalCorrelationAlreadyMapped(uint32_t cid) {
-  for (uint32_t id : recent_external_mapped_ids) {
-    if (id == cid) {
-      return true;
-    }
-  }
-  recent_external_mapped_ids[recent_external_mapped_next] = cid;
-  recent_external_mapped_next = (recent_external_mapped_next + 1) % kRecentExternalMappedIds;
-  return false;
-}
-
 inline void GenerateExternalCorrelationRecords(const ZeKernelCommandExecutionRecord& rec) {
-  if (rec.cid_ != 0 && ExternalCorrelationAlreadyMapped(rec.cid_)) {
-    return;  // keep the deferred-erase stacks for the next operation
+  if (rec.cid_ != 0) {
+    const bool already_mapped =
+        ExternalCorrelationAlreadyMapped(rec.cid_, rec.frame_external_mapped_);
+    MarkFramesExternalMapped(rec.cid_);
+    if (already_mapped) {
+      return;  // keep the deferred-erase stacks for the next operation
+    }
   }
   // Process active external correlation stacks
   for (const auto& kv : thread_local_map_ext_corrid_vectors) {
@@ -1406,14 +1390,17 @@ inline void ZeDriverEvent(void* /*data*/, const ZeKernelCommandExecutionRecord& 
   Instance().InsertRecord(record, record._thread_id);
 }
 
+// API report depth (ptiViewSetApiReportDepth) hides the API records below the set level.
+// The record callbacks run at the end of the call, on its thread, so the open frames are the calls
+// around the record (ApiRecordHidden, unikernel.h).
 inline void SyclRuntimeViewCallback(void* data, ZeKernelCommandExecutionRecord& rec) {
-  if (GetApiViewState(pti_view_kind::PTI_VIEW_RUNTIME_API)) {
+  if (GetApiViewState(pti_view_kind::PTI_VIEW_RUNTIME_API) && !ApiRecordHidden(ApiLayer::kUr)) {
     SyclRuntimeEvent(data, rec);
   }
 }
 
 inline void SyclApiViewCallback(void* /*data*/, ZeKernelCommandExecutionRecord& rec) {
-  if (GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API)) {
+  if (GetApiViewState(pti_view_kind::PTI_VIEW_SYCL_API) && !ApiRecordHidden(ApiLayer::kSycl)) {
     SyclApiEvent(rec);
   }
 }
@@ -1507,7 +1494,8 @@ inline void ZeKernelStagesCallback(void* data,
 
 inline void ZeApiCallsCallback([[maybe_unused]] void* data,
                                [[maybe_unused]] ZeKernelCommandExecutionRecord& rec) {
-  if (GetApiViewState(pti_view_kind::PTI_VIEW_DRIVER_API)) {
+  if (GetApiViewState(pti_view_kind::PTI_VIEW_DRIVER_API) &&
+      !ApiRecordHidden(ApiLayer::kLevelZero)) {
     ZeDriverEvent(data, rec);
   }
 }

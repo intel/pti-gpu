@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "api_views_state.h"
 #include "clock_converter.h"
 #include "pti/pti_view.h"
 #include "view_record_info.h"
@@ -37,6 +38,9 @@ inline void SetApiViewState(pti_view_kind view_kind, bool enabled) {
   }
   list_of_api_view_state[static_cast<uint32_t>(view_kind)].store(enabled,
                                                                  std::memory_order_release);
+  if (const uint8_t bit = ApiViewBit(view_kind); bit != 0) {
+    api_report_settings.SetApiView(bit, enabled);
+  }
 }
 
 inline bool GetApiViewState(pti_view_kind view_kind) {
@@ -55,6 +59,8 @@ inline bool IsAnyViewEnabled() {
   }
   return false;
 }
+
+// True when at least one API view (SYCL, Unified Runtime or Level Zero) is enabled
 
 inline void ApplyClockConversion(ClockConversionStatus status) {
   if (status == ClockConversionStatus::OutOfRange) {

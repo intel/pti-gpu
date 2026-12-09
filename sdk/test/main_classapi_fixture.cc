@@ -442,23 +442,27 @@ TEST_F(ClassApiFixtureTest, GPUCoreApiClassForLevelZeroReportsCommandQueueExecut
          "PTI_API_CLASS_GPU_OPERATION_CORE";
 }
 
-// API report depth (not implemented yet): the calls work in any state (global setting, not
-// tied to ptiViewEnable / ptiViewDisable)
+// API report depth: a global setting. Set and Get work in any state, and the depth stays across
+// ptiViewEnable / ptiViewDisable (the records are tested in api_report_depth/)
 TEST_F(ClassApiFixtureTest, ApiReportDepthCalls) {
   uint32_t depth = 1;
   EXPECT_EQ(ptiViewGetApiReportDepth(nullptr), pti_result::PTI_ERROR_BAD_ARGUMENT);
-  EXPECT_EQ(ptiViewGetApiReportDepth(&depth), pti_result::PTI_ERROR_NOT_IMPLEMENTED);
-  EXPECT_EQ(depth, 1u) << "an error does not change the output";
-  EXPECT_EQ(ptiViewSetApiReportDepth(1), pti_result::PTI_ERROR_NOT_IMPLEMENTED)
-      << "before ptiViewEnable";
+  EXPECT_EQ(ptiViewGetApiReportDepth(&depth), pti_result::PTI_SUCCESS);
+  EXPECT_EQ(depth, 0u) << "default: no limit";
+  EXPECT_EQ(ptiViewSetApiReportDepth(2), pti_result::PTI_SUCCESS) << "before ptiViewEnable";
 
   EXPECT_EQ(ptiViewSetCallbacks(BufferRequested, BufferCompleted), pti_result::PTI_SUCCESS);
   ASSERT_EQ(ptiViewEnable(PTI_VIEW_DRIVER_API), pti_result::PTI_SUCCESS);
-  EXPECT_EQ(ptiViewSetApiReportDepth(1), pti_result::PTI_ERROR_NOT_IMPLEMENTED);
+  EXPECT_EQ(ptiViewGetApiReportDepth(&depth), pti_result::PTI_SUCCESS);
+  EXPECT_EQ(depth, 2u) << "kept by ptiViewEnable";
   ASSERT_EQ(ptiViewDisable(PTI_VIEW_DRIVER_API), pti_result::PTI_SUCCESS);
   ASSERT_EQ(ptiFlushAllViews(), pti_result::PTI_SUCCESS);
-  EXPECT_EQ(ptiViewSetApiReportDepth(0), pti_result::PTI_ERROR_NOT_IMPLEMENTED)
-      << "after ptiViewDisable";
+  EXPECT_EQ(ptiViewGetApiReportDepth(&depth), pti_result::PTI_SUCCESS);
+  EXPECT_EQ(depth, 2u) << "kept by ptiViewDisable of the last API view";
+
+  EXPECT_EQ(ptiViewSetApiReportDepth(0), pti_result::PTI_SUCCESS);
+  EXPECT_EQ(ptiViewGetApiReportDepth(&depth), pti_result::PTI_SUCCESS);
+  EXPECT_EQ(depth, 0u);
 }
 
 TEST_F(ClassApiFixtureTest, EnableRuntimeApisViaClassSpecificGroup) {

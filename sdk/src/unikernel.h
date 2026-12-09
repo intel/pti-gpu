@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "api_views_state.h"
 #include "pti/pti_view.h"
 #include "pti_memory_route.h"
 #include "utils.h"
@@ -103,6 +104,9 @@ struct ZeKernelCommandExecutionRecord {
   uint64_t api_end_time_;
   uint64_t num_wait_events_ = 0;  // tracks wait event count for synchronization activity commands
   uint32_t result_ = 0;
+  // The record of a closed SYCL or UR call: the external correlation records of cid_ are made
+  // already (by a Level Zero operation inside the call)
+  bool frame_external_mapped_ = false;
 };
 
 struct CommunicationRecord {
@@ -207,12 +211,34 @@ inline uint32_t CurrentZeCallCid() {
   return (ze_call_cid != 0) ? ze_call_cid : UniCorrId::GetUniCorrId();
 }
 
-// An open upper call on this thread: a SYCL operation or a Unified Runtime call
+// What an API class filter says about a call: not read yet, keeps the call, removes it
+enum class ApiFilterState : uint8_t { kNotRead, kKeeps, kRemoves };
+
+// The layer of an API record: SYCL, Unified Runtime or Level Zero
+enum class ApiLayer : uint8_t { kSycl, kUr, kLevelZero };
+
+// An open SYCL or Unified Runtime call on this thread
 struct ApiFrame {
   bool sycl = false;  // a SYCL operation (else a UR call)
   uint32_t cid = 0;   // ID taken from a Level Zero operation inside, 0 for none
   ZeOperationPriority priority = ZeOperationPriority::kNone;  // priority of the source of cid
+  bool counts_for_level = true;  // the record of this call is reported (its view is on, and no
+                                 // API class filter removes it): it counts as an API level
+  bool external_mapped = false;  // the external correlation records of cid are made already
+  // UR call with a depth set: what the API class filter says, read once at begin, reused at end
+  ApiFilterState filter = ApiFilterState::kNotRead;
+  // With a depth set: a call with no record of its own (hidden, or not reported) uses cid, so cid
+  // must not change any more (else its GPU or synchronization record links to nothing)
+  bool pinned = false;
 };
+
+// The settings that one call stack uses: read once, when its outermost SYCL or UR call starts. A
+// change in the middle of a stack applies from the next outermost call on this thread.
+struct ApiStackSettings {
+  uint32_t depth = 0;     // the effective depth: 0 when no API view is enabled
+  uint8_t api_views = 0;  // kApiView*Bit
+};
+inline thread_local ApiStackSettings api_stack_settings;
 
 // A stack with a fixed capacity and no destructor. PTI callbacks can still run on a thread after
 // its thread_local objects with destructors are destroyed (at process exit, the SYCL runtime
@@ -267,7 +293,34 @@ inline thread_local FixedStack<ApiFrame, kApiFrameCapacity> api_frames;
 // SYCL and UR records of this thread can be wrong. PTI warns 1 time for each thread.
 inline thread_local bool api_frames_depth_warned = false;
 
-inline void PushApiFrame(bool sycl) {
+// True while a SYCL or UR call is open on this thread
+inline bool ApiStackOpen() { return api_frames.size + api_frames.overflow > 0; }
+
+// Reads the settings of the next call stack, when no call is open on this thread. Call it before
+// the first use of the settings in a SYCL or UR begin handler.
+inline void CaptureApiStackSettings() {
+  if (!ApiStackOpen()) {
+    const ApiReportState state = api_report_settings.Load(std::memory_order_relaxed);
+    api_stack_settings = {state.EffectiveDepth(), state.api_views};  // 1 load: a consistent pair
+  }
+}
+
+// The depth for a record made now on this thread: the one of the open call stack, or the current
+// one for a direct Level Zero call
+inline uint32_t CurrentApiReportDepth() {
+  return ApiStackOpen() ? api_stack_settings.depth
+                        : api_report_settings.Load(std::memory_order_relaxed).EffectiveDepth();
+}
+
+// The enabled API views for a record made now on this thread (as CurrentApiReportDepth)
+inline uint8_t CurrentApiViews() {
+  return ApiStackOpen() ? api_stack_settings.api_views
+                        : api_report_settings.Load(std::memory_order_relaxed).api_views;
+}
+
+inline void PushApiFrame(bool sycl, bool counts_for_level = true,
+                         ApiFilterState filter = ApiFilterState::kNotRead) {
+  CaptureApiStackSettings();
   const size_t depth = api_frames.size + api_frames.overflow;
   if (depth >= kMaxExpectedApiFrames && !api_frames_depth_warned) {
     api_frames_depth_warned = true;
@@ -276,51 +329,173 @@ inline void PushApiFrame(bool sycl) {
         "lost; SYCL and UR correlation IDs of this thread can be wrong",
         depth + 1, kMaxExpectedApiFrames);
   }
-  api_frames.PushBack({sycl, 0, ZeOperationPriority::kNone});
+  api_frames.PushBack(
+      {sycl, 0, ZeOperationPriority::kNone, counts_for_level, false, filter, false});
 }
 
 inline void AdoptOperationCid(uint32_t cid, ZeOperationPriority priority);
 
-// Closes the innermost upper call and returns its correlation ID: the ID that it took from a
-// Level Zero operation, or a new ID. A new ID goes to the calls around it (priority 5), so a SYCL
-// operation and its UR call share the ID also with no Level Zero operation inside.
-inline uint32_t PopApiFrame() {
+// The innermost open frame of this thread, or nullptr when it did not fit in the stack (or none)
+inline ApiFrame* InnermostApiFrame() {
+  return (api_frames.overflow == 0 && api_frames.size > 0) ? &api_frames.items[api_frames.size - 1]
+                                                           : nullptr;
+}
+
+// Level Zero call with a depth set: what the driver API class filter says, read once at its enter
+// point and reused at its exit point (traced Level Zero calls do not nest on a thread, see
+// ze_call_cid). The exit point reads it first and resets it, on every path.
+inline thread_local ApiFilterState ze_call_filter = ApiFilterState::kNotRead;
+
+// The result of PopApiFrame()
+struct ClosedApiFrame {
+  uint32_t cid = 0;                                  // the correlation ID of the record
+  ApiFilterState filter = ApiFilterState::kNotRead;  // the filter state read at begin
+  bool external_mapped = false;  // the external correlation records of cid are made already
+};
+
+// Closes the innermost SYCL or UR call and returns its correlation ID: the ID that it took from a
+// Level Zero operation, else the ID of a call around it, else a new ID. A new ID goes to the calls
+// around it (priority 5), so a SYCL operation and the calls inside it share the ID also with no
+// Level Zero operation inside.
+inline ClosedApiFrame PopApiFrame() {
   ApiFrame frame{};
   const bool stored = api_frames.PopBack(&frame);
   uint32_t cid = stored ? frame.cid : 0;
+  bool mapped = stored && frame.external_mapped;
   if (cid == 0 && api_frames.overflow == 0) {
     for (size_t i = api_frames.size; i > 0 && cid == 0; --i) {
       cid = api_frames.items[i - 1].cid;
-      if (api_frames.items[i - 1].sycl) {
-        break;
-      }
+      mapped = api_frames.items[i - 1].external_mapped;
     }
   }
   if (cid == 0) {
     cid = UniCorrId::GetUniCorrId();
+    mapped = false;
     if (stored) {
       AdoptOperationCid(cid, ZeOperationPriority::kUpperCall);
     }
   }
+  return {cid, stored ? frame.filter : ApiFilterState::kNotRead, mapped};
+}
+
+// The external correlation records of cid are made: mark the open frames that have this ID
+inline void MarkFramesExternalMapped(uint32_t cid) {
+  for (size_t i = 0; i < api_frames.size; ++i) {
+    if (api_frames.items[i].cid == cid) {
+      api_frames.items[i].external_mapped = true;
+    }
+  }
+}
+
+// The API level of a call of this layer made now on this thread: 1 + the number of the other
+// reported layers (SYCL, UR) among the open frames around it. A layer counts once: a SYCL call
+// inside a SYCL call has the level of the outer one. Level Zero calls are never frames.
+inline uint32_t ApiRecordLevel(ApiLayer layer) {
+  bool sycl = false;
+  bool ur = false;
+  for (size_t i = 0; i < api_frames.size; ++i) {
+    const ApiFrame& frame = api_frames.items[i];
+    if (!frame.counts_for_level) {
+      continue;
+    }
+    if (frame.sycl) {
+      sycl = true;
+    } else {
+      ur = true;
+    }
+  }
+  return 1 + static_cast<uint32_t>(sycl && layer != ApiLayer::kSycl) +
+         static_cast<uint32_t>(ur && layer != ApiLayer::kUr);
+}
+
+// True when the API report depth hides a record of this layer made now on this thread
+inline bool ApiRecordHidden(ApiLayer layer) {
+  const uint32_t depth = CurrentApiReportDepth();
+  return depth != 0 && api_frames.overflow == 0 && ApiRecordLevel(layer) > depth;
+}
+
+// With a depth set, the frame whose record stands for a Level Zero call made now that has no
+// record: the call is hidden by the depth, or its own record is not reported (PTI_VIEW_DRIVER_API
+// is off, or a driver API class filter removes it). It is the innermost counted frame within the
+// depth; a frame's level counts the other layers outside it (as ApiRecordLevel). nullptr when the
+// Level Zero record is reported, when no counted frame is around the call, or when the depth has
+// no limit (0).
+inline ApiFrame* DepthReportedFrame(bool own_record_reported) {
+  const uint32_t depth = CurrentApiReportDepth();
+  if (depth == 0 || api_frames.overflow > 0 ||
+      (own_record_reported && !ApiRecordHidden(ApiLayer::kLevelZero))) {
+    return nullptr;
+  }
+  ApiFrame* reported = nullptr;
+  bool sycl_outside = false;  // a counted SYCL frame outside the frame of this loop step
+  bool ur_outside = false;
+  for (size_t i = 0; i < api_frames.size; ++i) {
+    ApiFrame& frame = api_frames.items[i];
+    if (!frame.counts_for_level) {
+      continue;
+    }
+    const uint32_t level = 1 + static_cast<uint32_t>(frame.sycl ? ur_outside : sycl_outside);
+    if (level <= depth) {
+      reported = &frame;
+    }
+    if (frame.sycl) {
+      sycl_outside = true;
+    } else {
+      ur_outside = true;
+    }
+  }
+  return reported;
+}
+
+// The correlation ID of a Level Zero call, at its enter point. With a depth set, a call with no
+// record of its own (hidden by the depth, or not reported: own_record_reported is false) takes
+// the ID of its reported frame, and pins it, so its GPU work and its synchronization record link
+// to a reported record. When that frame has no ID yet, the call makes it and gives it to that
+// frame. Else the call makes its own ID. An operation then gives its ID to the frames around it
+// (AdoptOperationCid).
+inline uint32_t EnterZeCallCid(ZeOperationPriority priority, bool own_record_reported = true) {
+  ApiFrame* reported = DepthReportedFrame(own_record_reported);
+  uint32_t cid = 0;
+  if (reported != nullptr) {
+    if (reported->cid == 0) {
+      reported->cid = UniCorrId::GetUniCorrId();
+      reported->priority =
+          (priority != ZeOperationPriority::kNone) ? priority : ZeOperationPriority::kUpperCall;
+      reported->external_mapped = false;
+    }
+    reported->pinned = true;
+    cid = reported->cid;
+  } else {
+    cid = UniCorrId::GetUniCorrId();
+  }
+  if (priority != ZeOperationPriority::kNone) {
+    AdoptOperationCid(cid, priority);
+  }
   return cid;
 }
 
-// A Level Zero operation with this ID runs: the innermost upper call takes the ID, and so do the
-// calls around it, up to and including the innermost SYCL operation. The first operation of a
-// priority wins; an operation of a higher priority replaces an ID of a lower priority. Nothing is
-// adopted while the innermost calls did not fit in the stack.
+// A Level Zero operation with this ID runs: the innermost SYCL or UR call takes the ID, and so do
+// the calls around it, up to the outermost one (a SYCL call inside a SYCL call shares the ID of
+// the outer one). The first operation of a priority wins; an operation of a higher priority
+// replaces an ID of a lower priority, except in a pinned frame (an ID that a call with no record
+// of its own uses). Nothing is adopted while the innermost calls did not fit in the stack.
 inline void AdoptOperationCid(uint32_t cid, ZeOperationPriority priority) {
   if (api_frames.overflow > 0) {
     return;
   }
   for (size_t i = api_frames.size; i > 0; --i) {
     ApiFrame& frame = api_frames.items[i - 1];
-    if (frame.priority == ZeOperationPriority::kNone || priority < frame.priority) {
+    if (frame.cid == cid) {
+      // Same ID (calls that share the ID of a reported frame): keep the higher priority, so that
+      // a later operation of a lower priority cannot replace this ID
+      if (frame.priority == ZeOperationPriority::kNone || priority < frame.priority) {
+        frame.priority = priority;
+      }
+    } else if (frame.priority == ZeOperationPriority::kNone ||
+               (!frame.pinned && priority < frame.priority)) {
       frame.cid = cid;
       frame.priority = priority;
-    }
-    if (frame.sycl) {
-      break;
+      frame.external_mapped = false;
     }
   }
 }

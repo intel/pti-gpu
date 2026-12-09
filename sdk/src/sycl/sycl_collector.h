@@ -250,6 +250,13 @@ class SyclCollector {
   }
 
  private:
+  // True when no API class filter removes this UR call (PTI_VIEW_RUNTIME_API records)
+  static bool UrCallPassesClassFilter(uint32_t function_id) {
+    const std::lock_guard<std::mutex> lock(sycl_set_granularity_map_mtx);
+    const int32_t trace_all = SyclCollector::Instance().trace_all_env_value_;
+    return (trace_all > 0) || ((trace_all < 0) && pti_api_id_runtime_sycl_state[function_id] != 0);
+  }
+
   static void HandleFunctionWithArgsBegin(const void* user_data) {
     const auto* args = static_cast<const xpti::function_with_args_t*>(user_data);
     const auto api_id =
@@ -259,7 +266,16 @@ class SyclCollector {
     // gives the args for this event; the nullptr checks are defensive. The frame is pushed (and
     // popped in HandleFunctionWithArgsEnd) before these checks, so that begin and end stay
     // balanced in every case.
+    // With a depth set, a UR call counts as an API level only when its record is reported
+    // (PTI_VIEW_RUNTIME_API on, and no class filter removes it). The frame is pushed first, so
+    // that the flags come from the settings of this call stack (captured at its outermost call).
+    // The filter is read once here and kept in the frame for HandleFunctionWithArgsEnd.
     PushApiFrame(false);
+    if (ApiFrame* frame = InnermostApiFrame(); frame != nullptr && CurrentApiReportDepth() != 0) {
+      const bool keeps = args && UrCallPassesClassFilter(args->function_id);
+      frame->filter = keeps ? ApiFilterState::kKeeps : ApiFilterState::kRemoves;
+      frame->counts_for_level = keeps && (CurrentApiViews() & kApiViewRuntimeBit) != 0;
+    }
     if (args && sycl_spans.Stored() && sycl_spans.Back().memory_op_by_ur_call) {
       if (api_id == pti_api_id_runtime_sycl::urEnqueueUSMFill_id) {
         // A 1-byte pattern is a memset, a longer one is a fill
@@ -304,8 +320,9 @@ class SyclCollector {
     // function start/end to avoid measuring callback overhead.
     const auto time = utils::GetTime();
 
-    const uint32_t cid = PopApiFrame();
-    SyclCollector::Instance().sycl_runtime_rec_.cid_ = cid;
+    const ClosedApiFrame closed = PopApiFrame();
+    SyclCollector::Instance().sycl_runtime_rec_.cid_ = closed.cid;
+    SyclCollector::Instance().sycl_runtime_rec_.frame_external_mapped_ = closed.external_mapped;
 
     if (!user_data) {
       return;
@@ -331,11 +348,10 @@ class SyclCollector {
     // Check callback and invoke if needed
     auto& instance = SyclCollector::Instance();
     if (instance.acallback_ != nullptr) {
-      const std::lock_guard<std::mutex> lock(sycl_set_granularity_map_mtx);
-      const uint32_t id_enabled = pti_api_id_runtime_sycl_state[args->function_id];
-      const int32_t trace_all = instance.trace_all_env_value_;
-
-      if ((trace_all > 0) || ((trace_all < 0) && id_enabled)) {
+      const bool passes_filter = (closed.filter != ApiFilterState::kNotRead)
+                                     ? (closed.filter == ApiFilterState::kKeeps)
+                                     : UrCallPassesClassFilter(args->function_id);
+      if (passes_filter) {
         if (instance.enabled_ && !framework_finalized) {
           (instance.acallback_.load())(nullptr, runtime_rec);
         }
@@ -553,7 +569,7 @@ class SyclCollector {
     }
     SyclSpan span;
     sycl_spans.PopBack(&span);
-    const uint32_t cid = PopApiFrame();
+    const ClosedApiFrame closed = PopApiFrame();
 
     auto& instance = SyclCollector::Instance();
     if (!instance.sycl_api_enabled_.load(std::memory_order_relaxed) ||
@@ -566,7 +582,8 @@ class SyclCollector {
     rec.end_time_ = end_time;
     rec.pid_ = PidTidInfo::Get().pid;
     rec.tid_ = PidTidInfo::Get().tid;
-    rec.cid_ = cid;
+    rec.cid_ = closed.cid;
+    rec.frame_external_mapped_ = closed.external_mapped;
     rec.result_ = 0;
     (instance.sycl_api_callback_.load())(nullptr, rec);
   }

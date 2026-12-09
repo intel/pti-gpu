@@ -35,8 +35,8 @@ Core Functions
 * :ref:`ptiViewEnableRuntimeApi <ptiViewEnableRuntimeApi>` - Enable/disable specific runtime API
 * :ref:`ptiViewEnableDriverApiClass <ptiViewEnableDriverApiClass>` - Enable/disable driver API class
 * :ref:`ptiViewEnableRuntimeApiClass <ptiViewEnableRuntimeApiClass>` - Enable/disable runtime API class
-* :ref:`ptiViewSetApiReportDepth <ptiViewSetApiReportDepth>` - Report only the outermost API levels (not implemented yet)
-* :ref:`ptiViewGetApiReportDepth <ptiViewGetApiReportDepth>` - Get the API report depth (not implemented yet)
+* :ref:`ptiViewSetApiReportDepth <ptiViewSetApiReportDepth>` - Report only the outermost API levels of each call stack
+* :ref:`ptiViewGetApiReportDepth <ptiViewGetApiReportDepth>` - Get the API report depth
 
 Helper Functions
 ================
