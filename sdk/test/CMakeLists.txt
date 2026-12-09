@@ -819,6 +819,16 @@ if(HAVE_SYCL)
     PROPERTIES ENVIRONMENT "ONEAPI_DEVICE_SELECTOR=level_zero:*,*.*"
     PROPERTIES LABELS "functional")
 
+  # Runs the opt-in rate-segment clock conversion through libpti
+  gtest_discover_tests(
+    no_kernel_overlap
+    DISCOVERY_TIMEOUT 60
+    TEST_PREFIX "ClockSegments."
+    TEST_LIST TIMESTAMPS_CORRECTNESS_SEGMENTS_LIST
+    PROPERTIES ENVIRONMENT "ONEAPI_DEVICE_SELECTOR=level_zero:*,*.*"
+               ENVIRONMENT "PTI_CONV_CLOCK_SEGMENTS=1"
+               LABELS "functional")
+
   gtest_discover_tests(
     zegemm_suite
     DISCOVERY_TIMEOUT 60
@@ -995,7 +1005,8 @@ target_link_libraries(view_record_test PUBLIC spdlog::spdlog Pti::pti_view GTest
 
 get_itt()
 
-add_executable(clock_converter_test clock_converter_test.cc
+add_executable(clock_converter_test clock_converter_test.cc clock_converter_segments_test.cc
+                                   circular_buffer_test.cc
                                    "${PROJECT_SOURCE_DIR}/src/clock_converter.cc")
 
 target_include_directories(

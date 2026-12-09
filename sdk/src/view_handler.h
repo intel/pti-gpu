@@ -260,7 +260,10 @@ struct PtiViewRecordHandler {
         }
       }
       SPDLOG_INFO("\tClock Sync time (ns) set at: {}", refresh_interval_ns);
-      clock_converter_ = ClockConverter(refresh_interval_ns);
+      const auto clock_mode = ClockConversionModeFromEnv();
+      SPDLOG_INFO("\tClock conversion with rate segments: {}",
+                  clock_mode == ClockConversionMode::kRateSegments);
+      clock_converter_ = ClockConverter<>(refresh_interval_ns, {}, clock_mode);
       clock_converter_.SetUserClock(utils::UserTimestampFunction().load());
     }
   }
