@@ -148,16 +148,6 @@ TEST_F(BufferHandlerTest, GetBufferCount_EmptyManager) {
   EXPECT_EQ(buffer_manager_->GetBufferCount(), 0);
 }
 
-TEST_F(BufferHandlerTest, GetBufferCount_IncludesEmptyBuffers) {
-  buffer_manager_->RegisterDevice(device1_);
-  buffer_manager_->RegisterDevice(device2_);
-
-  buffer_manager_->CreateBuffer(1024, device1_);
-  buffer_manager_->CreateBuffer(1024, device2_);
-
-  EXPECT_EQ(buffer_manager_->GetBufferCount(), 2);
-}
-
 TEST_F(BufferHandlerTest, GetBuffer_InvalidIndex_ReturnsNull) {
   buffer_manager_->RegisterDevice(device1_);
   buffer_manager_->CreateBuffer(1024, device1_);
@@ -188,38 +178,27 @@ TEST_F(BufferHandlerTest, GetBuffer_ByGlobalIndex) {
   EXPECT_EQ(buffer1->GetDeviceHandle(), device2_);
 }
 
-TEST_F(BufferHandlerTest, GetBuffer_IncludesEmptyBufferSkipsDeviceWithoutOne) {
+TEST_F(BufferHandlerTest, GetBuffer_IncludesEmptyBuffersSkipsDeviceWithoutOne) {
   buffer_manager_->RegisterDevice(device1_);
   buffer_manager_->RegisterDevice(device2_);
-  buffer_manager_->RegisterDevice(device3_);
-
-  // device2 has an empty buffer; device3 has none at all
   buffer_manager_->CreateBuffer(1024, device1_);
   buffer_manager_->CreateBuffer(1024, device2_);
-  buffer_manager_->GetDeviceBuffer(device1_)->AddMockRecord();
+  {
+    SCOPED_TRACE("two devices with empty buffers");
+    EXPECT_EQ(buffer_manager_->GetBufferCount(), 2);
+  }
+  {
+    SCOPED_TRACE("third device registered without a buffer");
+    // device2 keeps an empty buffer; device3 has none at all
+    buffer_manager_->RegisterDevice(device3_);
+    buffer_manager_->GetDeviceBuffer(device1_)->AddMockRecord();
 
-  EXPECT_EQ(buffer_manager_->GetBufferCount(), 2);
-  auto* buffer_at_1 = buffer_manager_->GetBuffer(1);
-  ASSERT_NE(buffer_at_1, nullptr);
-  EXPECT_EQ(buffer_at_1->GetDeviceHandle(), device2_);
-  EXPECT_EQ(buffer_manager_->GetBuffer(2), nullptr);
-}
-
-TEST_F(BufferHandlerTest, FindBufferByHandle_FindsDeviceBuffer) {
-  buffer_manager_->RegisterDevice(device1_);
-  buffer_manager_->CreateBuffer(1024, device1_);
-
-  auto* buffer = buffer_manager_->GetDeviceBuffer(device1_);
-
-  EXPECT_EQ(buffer_manager_->FindBufferByHandle(buffer->GetHandle()), buffer);
-}
-
-TEST_F(BufferHandlerTest, FindBufferByHandle_UnknownHandleReturnsNull) {
-  buffer_manager_->RegisterDevice(device1_);
-  buffer_manager_->CreateBuffer(1024, device1_);
-  int not_a_buffer = 0;
-
-  EXPECT_EQ(buffer_manager_->FindBufferByHandle(&not_a_buffer), nullptr);
+    EXPECT_EQ(buffer_manager_->GetBufferCount(), 2);
+    auto* buffer_at_1 = buffer_manager_->GetBuffer(1);
+    ASSERT_NE(buffer_at_1, nullptr);
+    EXPECT_EQ(buffer_at_1->GetDeviceHandle(), device2_);
+    EXPECT_EQ(buffer_manager_->GetBuffer(2), nullptr);
+  }
 }
 
 TEST_F(BufferHandlerTest, Multithread_ConcurrentRegisterDevice) {
@@ -406,7 +385,7 @@ TEST_F(BufferHandlerTest, Multithread_RegisterFromDifferentThreads_IndexOrderSor
 }
 
 // ============================================================================
-// PTI-397: per-device ring
+// Per-device ring buffer
 // ============================================================================
 
 TEST_F(BufferHandlerTest, OneBufferPerDeviceAcrossThreads) {
@@ -464,21 +443,50 @@ std::unique_ptr<KernelMetricData> MakeRecord(uint64_t kernel_id, size_t raw_size
   return data;
 }
 
+std::vector<uint64_t> KernelIds(const PtiMetricsScopeBuffer& buffer) {
+  std::vector<uint64_t> ids;
+  for (size_t i = 0; i < buffer.GetRecordCount(); ++i) {
+    ids.push_back(buffer.GetRecord(i)->kernel_id);
+  }
+  return ids;
+}
+
 }  // namespace
 
-TEST(ScopeBufferRingTest, EvictsOldestWhenFull) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
+TEST(ScopeBufferRingTest, CapacityAndEviction) {
+  {
+    SCOPED_TRACE("evicts the oldest records when full");
+    PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
 
-  for (uint64_t id = 0; id < 5; ++id) {
-    EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+    for (uint64_t id = 0; id < 5; ++id) {
+      EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+    }
+
+    EXPECT_EQ(buffer.GetRecordCount(), 3u);
+    EXPECT_EQ(KernelIds(buffer), (std::vector<uint64_t>{2, 3, 4}));
+    EXPECT_EQ(buffer.GetLostCount(), 2u);
+    EXPECT_EQ(buffer.GetUsedSize(), 3 * kTestRecordCost);
   }
+  {
+    SCOPED_TRACE("capacity below one record is raised to one record");
+    PtiMetricsScopeBuffer buffer(kTestRecordCost / 2, nullptr);
 
-  ASSERT_EQ(buffer.GetRecordCount(), 3u);
-  EXPECT_EQ(buffer.GetRecord(0)->kernel_id, 2u);
-  EXPECT_EQ(buffer.GetRecord(1)->kernel_id, 3u);
-  EXPECT_EQ(buffer.GetRecord(2)->kernel_id, 4u);
-  EXPECT_EQ(buffer.GetLostCount(), 2u);
-  EXPECT_EQ(buffer.GetUsedSize(), 3 * kTestRecordCost);
+    EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
+
+    EXPECT_EQ(buffer.GetRecordCount(), 1u);
+    EXPECT_EQ(buffer.GetLostCount(), 0u);
+  }
+  {
+    SCOPED_TRACE("a record larger than the capacity replaces the stored records");
+    PtiMetricsScopeBuffer buffer(2 * kTestRecordCost, nullptr);
+    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
+
+    EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(1, 2 * kTestRecordCost)));
+
+    EXPECT_EQ(buffer.GetRecordCount(), 1u);
+    EXPECT_EQ(KernelIds(buffer), (std::vector<uint64_t>{1}));
+    EXPECT_EQ(buffer.GetLostCount(), 1u);
+  }
 }
 
 TEST(ScopeBufferRingTest, UsedSizeExcludesKernelName) {
@@ -490,115 +498,96 @@ TEST(ScopeBufferRingTest, UsedSizeExcludesKernelName) {
   EXPECT_EQ(buffer.GetUsedSize(), kTestRecordCost);
 }
 
-TEST(ScopeBufferRingTest, CapacityBelowOneRecordIsRaisedToOneRecord) {
-  PtiMetricsScopeBuffer buffer(kTestRecordCost / 2, nullptr);
-
-  EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-
-  ASSERT_EQ(buffer.GetRecordCount(), 1u);
-  EXPECT_EQ(buffer.GetLostCount(), 0u);
-}
-
-TEST(ScopeBufferRingTest, RecordLargerThanCapacityReplacesStoredRecords) {
-  PtiMetricsScopeBuffer buffer(2 * kTestRecordCost, nullptr);
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-
-  EXPECT_TRUE(buffer.AddKernelRecord(MakeRecord(1, 2 * kTestRecordCost)));
-
-  ASSERT_EQ(buffer.GetRecordCount(), 1u);
-  EXPECT_EQ(buffer.GetRecord(0)->kernel_id, 1u);
-  EXPECT_EQ(buffer.GetLostCount(), 1u);
-}
-
-TEST(ScopeBufferRingTest, ResetDiscardsRecordsAndLostCount) {
+TEST(ScopeBufferRingTest, UncalculatedFlagLifecycle) {
   PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-  for (uint64_t id = 0; id < 5; ++id) {
-    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+  {
+    SCOPED_TRACE("empty buffer");
+    EXPECT_FALSE(buffer.HasUncalculatedRecords());
   }
-
-  buffer.Reset(3 * kTestRecordCost);
-
-  EXPECT_EQ(buffer.GetRecordCount(), 0u);
-  EXPECT_EQ(buffer.GetLostCount(), 0u);
-  EXPECT_EQ(buffer.GetUsedSize(), 0u);
-}
-
-TEST(ScopeBufferRingTest, ResetAppliesNewCapacity) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-
-  buffer.Reset(kTestRecordCost);
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(1)));
-
-  ASSERT_EQ(buffer.GetRecordCount(), 1u);
-  EXPECT_EQ(buffer.GetRecord(0)->kernel_id, 1u);
-}
-
-TEST(ScopeBufferRingTest, NewRecordsAreUncalculated) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-
-  EXPECT_TRUE(buffer.HasUncalculatedRecords());
-}
-
-TEST(ScopeBufferRingTest, EmptyBufferHasNoUncalculatedRecords) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-
-  EXPECT_FALSE(buffer.HasUncalculatedRecords());
-}
-
-TEST(ScopeBufferRingTest, MarkCalculatedClearsUncalculatedRecords) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-
-  buffer.MarkCalculated(buffer.GetRecordCount());
-
-  EXPECT_FALSE(buffer.HasUncalculatedRecords());
-}
-
-TEST(ScopeBufferRingTest, RecordsAfterResetAreUncalculatedAgain) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
-  buffer.MarkCalculated(buffer.GetRecordCount());
-
-  buffer.Reset(3 * kTestRecordCost);
-  ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(1)));
-
-  EXPECT_TRUE(buffer.HasUncalculatedRecords());
-}
-
-TEST(ScopeBufferRingTest, PartialCalculationLeavesRecordsUncalculated) {
-  PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-  for (uint64_t id = 0; id < 3; ++id) {
-    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+  {
+    SCOPED_TRACE("new records");
+    for (uint64_t id = 0; id < 3; ++id) {
+      ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+    }
+    EXPECT_TRUE(buffer.HasUncalculatedRecords());
   }
-
-  buffer.MarkCalculated(1);
-
-  EXPECT_TRUE(buffer.HasUncalculatedRecords());
+  {
+    // Before marking all: MarkCalculated keeps the maximum, so a later partial mark is a no-op
+    SCOPED_TRACE("partial calculation");
+    buffer.MarkCalculated(1);
+    EXPECT_TRUE(buffer.HasUncalculatedRecords());
+  }
+  {
+    SCOPED_TRACE("all records calculated");
+    buffer.MarkCalculated(buffer.GetRecordCount());
+    EXPECT_FALSE(buffer.HasUncalculatedRecords());
+  }
+  {
+    SCOPED_TRACE("record added after Reset");
+    buffer.Reset(3 * kTestRecordCost);
+    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(3)));
+    EXPECT_TRUE(buffer.HasUncalculatedRecords());
+  }
 }
 
-TEST(ScopeBufferRingTest, ResetGivesNewHandle) {
+TEST(ScopeBufferRingTest, Reset) {
   PtiMetricsScopeBuffer buffer(3 * kTestRecordCost, nullptr);
-  void* first_collection_handle = buffer.GetHandle();
+  {
+    SCOPED_TRACE("discards records and lost count");
+    for (uint64_t id = 0; id < 5; ++id) {
+      ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(id)));
+    }
+    EXPECT_EQ(buffer.GetLostCount(), 2u);
 
-  buffer.Reset(3 * kTestRecordCost);
+    buffer.Reset(3 * kTestRecordCost);
 
-  EXPECT_NE(buffer.GetHandle(), first_collection_handle);
+    EXPECT_EQ(buffer.GetRecordCount(), 0u);
+    EXPECT_EQ(buffer.GetLostCount(), 0u);
+    EXPECT_EQ(buffer.GetUsedSize(), 0u);
+  }
+  {
+    SCOPED_TRACE("applies the new capacity");
+    buffer.Reset(kTestRecordCost);
+    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(0)));
+    ASSERT_TRUE(buffer.AddKernelRecord(MakeRecord(1)));
+
+    EXPECT_EQ(buffer.GetRecordCount(), 1u);
+    EXPECT_EQ(KernelIds(buffer), (std::vector<uint64_t>{1}));
+  }
+  {
+    SCOPED_TRACE("gives a new handle");
+    void* previous_handle = buffer.GetHandle();
+
+    buffer.Reset(3 * kTestRecordCost);
+
+    EXPECT_NE(buffer.GetHandle(), previous_handle);
+  }
 }
 
-TEST(ScopeBufferHandlerRingTest, HandleFromPreviousCollectionNotFound) {
+TEST(ScopeBufferHandlerRingTest, FindBufferByHandle) {
   PtiMetricsScopeBufferHandler<PtiMetricsScopeBuffer> handler;
   auto device = reinterpret_cast<pti_device_handle_t>(0x1000);
   handler.RegisterDevice(device);
   ASSERT_EQ(PTI_SUCCESS, handler.CreateBuffer(3 * kTestRecordCost, device));
-  void* first_collection_handle = handler.GetDeviceBuffer(device)->GetHandle();
+  PtiMetricsScopeBuffer* buffer = handler.GetDeviceBuffer(device);
+  ASSERT_NE(buffer, nullptr);
+  void* first_collection_handle = buffer->GetHandle();
+  {
+    SCOPED_TRACE("finds the device buffer by its handle");
+    EXPECT_EQ(handler.FindBufferByHandle(first_collection_handle), buffer);
+  }
+  {
+    SCOPED_TRACE("unknown handle");
+    int not_a_buffer = 0;
+    EXPECT_EQ(handler.FindBufferByHandle(&not_a_buffer), nullptr);
+  }
+  {
+    SCOPED_TRACE("handle from the previous collection");
+    handler.StartNewCollection(3 * kTestRecordCost);
 
-  handler.StartNewCollection(3 * kTestRecordCost);
-
-  EXPECT_EQ(handler.FindBufferByHandle(first_collection_handle), nullptr);
-  EXPECT_NE(handler.FindBufferByHandle(handler.GetDeviceBuffer(device)->GetHandle()), nullptr);
+    EXPECT_EQ(handler.FindBufferByHandle(first_collection_handle), nullptr);
+    EXPECT_NE(handler.FindBufferByHandle(handler.GetDeviceBuffer(device)->GetHandle()), nullptr);
+  }
 }
 
 TEST_F(BufferHandlerTest, StartNewCollectionResetsEveryBuffer) {
