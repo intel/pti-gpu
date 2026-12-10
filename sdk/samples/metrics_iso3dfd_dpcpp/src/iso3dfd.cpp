@@ -22,7 +22,6 @@
 // SYCL material used in this code sample:
 //
 // SYCL Queues (including device selectors and exception handlers)
-// SYCL Custom device selector
 // SYCL Buffers and accessors (communicate data between the host and the
 // device)
 // SYCL Kernels (including parallel_for function and nd-range<3>
@@ -31,18 +30,20 @@
 // SYCL Basic synchronization (barrier function)
 //
 
-#include <cstdlib>
-#include <exception>
-#include <cstddef>
-#include <dpc_common.hpp>
-
-#include <cstdio>
-#include <iostream>
-#include <string>
-#include <mutex>
-
 #include "iso3dfd.h"
-#include "device_selector.hpp"
+
+#include <cctype>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <dpc_common.hpp>
+#include <exception>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #include "metrics_utils.h"
 
 namespace oneapi {}
@@ -175,14 +176,36 @@ void Iso3dfd(float* ptr_next, float* ptr_prev, float* ptr_vel, float* coeff,
  * Host-Code
  * Main function to drive the sample application
  */
+// Limits of the command-line values. The grid sizes bound the allocation of the 3 grids
+// (n1 * n2 * n3 floats each, with the halo), so a bad value cannot ask for an unbounded size.
+constexpr size_t kMaxGridSize = 512;       // per dimension, without the halo
+constexpr size_t kMaxIterations = 100000;  // time steps
+
+// Parses a whole positive integer in [1, max]; false for any other text (also negative numbers)
+static bool ParseBounded(const char* text, size_t max, size_t* value) {
+  if (text == nullptr || !std::isdigit(static_cast<unsigned char>(text[0]))) {  // no space, no sign
+    return false;
+  }
+  try {
+    size_t end = 0;
+    const long long parsed = std::stoll(text, &end);
+    if (text[end] != '\0' || parsed < 1 || static_cast<unsigned long long>(parsed) > max) {
+      return false;
+    }
+    *value = static_cast<size_t>(parsed);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 static int RunSample(int argc, char* argv[]) {
-  // Arrays used to update the wavefield
-  float* prev_base;
-  float* next_base;
-  // Array to store wave velocity
-  float* vel_base;
-  // Array to store results for comparison
-  float* temp;
+  // Arrays used to update the wavefield, the wave velocity, and a copy of the results for the
+  // comparison. std::vector frees them on every return path and on exceptions.
+  std::vector<float> prev_buffer;
+  std::vector<float> next_buffer;
+  std::vector<float> vel_buffer;
+  std::vector<float> temp_buffer;
 
   bool sycl = true;
   bool omp = true;
@@ -195,23 +218,25 @@ static int RunSample(int argc, char* argv[]) {
   unsigned int num_iterations;
 
   uint8_t uuid[16];
-  bool sycl_device_has_uuid = false;
+  bool sycl_device_has_uuid = false;  // compute device is a GPU with a UUID
 
-  // Read Input Parameters
-  try {
-    n1 = std::stoi(argv[1]) + (2 * kHalfLength);
-    n2 = std::stoi(argv[2]) + (2 * kHalfLength);
-    n3 = std::stoi(argv[3]) + (2 * kHalfLength);
-    n1_block = std::stoi(argv[4]);
-    n2_block = std::stoi(argv[5]);
-    n3_block = std::stoi(argv[6]);
-    num_iterations = std::stoi(argv[7]);
-  }
-
-  catch (...) {
+  // Read Input Parameters: each value is checked against its limit before it is used
+  size_t iterations = 0;
+  if (argc < 8 || !ParseBounded(argv[1], kMaxGridSize, &n1) ||
+      !ParseBounded(argv[2], kMaxGridSize, &n2) || !ParseBounded(argv[3], kMaxGridSize, &n3) ||
+      !ParseBounded(argv[4], kMaxGridSize, &n1_block) ||
+      !ParseBounded(argv[5], kMaxGridSize, &n2_block) ||
+      !ParseBounded(argv[6], kMaxGridSize, &n3_block) ||
+      !ParseBounded(argv[7], kMaxIterations, &iterations)) {
+    std::cerr << "Error: grid and block sizes must be 1.." << kMaxGridSize
+              << ", iterations 1.." << kMaxIterations << '\n';
     Usage(argv[0]);
     return 1;
   }
+  n1 += 2 * kHalfLength;
+  n2 += 2 * kHalfLength;
+  n3 += 2 * kHalfLength;
+  num_iterations = static_cast<unsigned int>(iterations);
 
   // Read optional arguments to select version and device
   for (auto arg = 8; arg < argc; arg++) {
@@ -247,13 +272,21 @@ static int RunSample(int argc, char* argv[]) {
   size_t nsize = n1 * n2 * n3;
 
   try {
-    prev_base = new float[nsize];
-    next_base = new float[nsize];
-    vel_base = new float[nsize];
+    prev_buffer.resize(nsize);
+    next_buffer.resize(nsize);
+    vel_buffer.resize(nsize);
+    if (omp && sycl) {
+      temp_buffer.resize(nsize);
+    }
   } catch (const std::bad_alloc& e) {
-    std::cerr << "Error: While attempting to allocate space for grid, caught exception: " << e.what() <<"."  <<  '\n';
+    std::cerr << "Error: While attempting to allocate space for grid, caught exception: "
+              << e.what() << "." << '\n';
     return 1;
   }
+  float* prev_base = prev_buffer.data();
+  float* next_base = next_buffer.data();
+  float* vel_base = vel_buffer.data();
+  float* temp = temp_buffer.data();
 
   // Compute coefficients to be used in wavefield update
   float coeff[kHalfLength + 1] = {-3.0548446,   +1.7777778,     -3.1111111e-1,
@@ -303,7 +336,6 @@ static int RunSample(int argc, char* argv[]) {
   // Keeping a copy of output buffer from OpenMP version
   // for comparison
   if (omp && sycl) {
-    temp = new float[nsize];
     if (num_iterations % 2)
       memcpy(temp, next_base, nsize * sizeof(float));
     else
@@ -336,7 +368,7 @@ static int RunSample(int argc, char* argv[]) {
       } else if (is_cpu) {
         dev = sycl::device(sycl::cpu_selector_v);
       } else {
-        std::cerr << "Using the default sycl device selector";
+        std::cerr << "Using the default sycl device selector" << '\n';
         dev = sycl::device(sycl::default_selector_v);
       }
 
@@ -344,7 +376,9 @@ static int RunSample(int argc, char* argv[]) {
       // device selector
       queue q(dev);
       auto device = q.get_device();
-      if (device.has(aspect::ext_intel_device_info_uuid)) {
+      // Metrics come from a GPU: compare the UUIDs only if the compute device is a GPU
+      // (with the cpu option, the devices are different by design)
+      if (device.is_gpu() && device.has(aspect::ext_intel_device_info_uuid)) {
         auto sycl_uuid = device.get_info<ext::intel::info::device::uuid>();
         for (int i = 0; i < 16; i++) {
           uuid[i] = static_cast<uint8_t>(sycl_uuid[i]);
@@ -358,7 +392,7 @@ static int RunSample(int argc, char* argv[]) {
       // within range for the selected SYCL device
       if (CheckBlockDimension(q, n1_block, n2_block)) {
         Usage(argv[0]);
-        return 1;
+        throw std::invalid_argument("block sizes out of range for the device");
       }
 
       // Start timer
@@ -376,20 +410,23 @@ static int RunSample(int argc, char* argv[]) {
       // End timer
       PrintStats(t_dpc.Elapsed() * 1e3, n1, n2, n3, num_iterations);
     } catch (const sycl::exception &e) {
+      error = true;
       std::cerr << "Error: Exception while executing SYCL " << e.what() << '\n';
       std::cerr << "\tError code: " << e.code().value()
                 << "\n\tCategory: " << e.category().name()
                 << "\n\tMessage: " << e.code().message() << '\n';
     } catch (const std::exception &e) {
+      error = true;
       std::cerr << "Error: Exception caught " << e.what() << '\n';
     } catch (...) {
+      error = true;
       std::cerr << "Error: Unknown exception caught." << '\n';
     }
   }
 
   // If running both OpenMP/Serial and SYCL version
-  // Comparing results
-  if (omp && sycl) {
+  // Comparing results (not after a failed SYCL run: a match must not hide the error)
+  if (omp && sycl && !error) {
     if (num_iterations % 2) {
       error = WithinEpsilon(next_base, temp, n1, n2, n3, kHalfLength, 0, 0.1f);
     } else {
@@ -407,24 +444,23 @@ static int RunSample(int argc, char* argv[]) {
       const std::lock_guard<std::mutex> cout_lock(global_cout_mtx);
       std::cout << "--------------------------------------\n";
     }
-    delete[] temp;
   }
 
-  delete[] prev_base;
-  delete[] next_base;
-  delete[] vel_base;
-
-  if (sycl) {
-    ptiMetricsDisable(nullptr);
+  if (sycl && ptiMetricsDisable(nullptr) != PTI_SUCCESS) {
+    std::cerr << "Error: Failed to disable metrics" << '\n';
+    error = true;
   }
 
   // Check if the metrics collection was run on the same device as the compute device
-  if (sycl_device_has_uuid) {
-    MetricsProfiler::MetricsProfilerInstance().ValidateDeviceUuid(uuid);
+  if (sycl_device_has_uuid &&
+      !MetricsProfiler::MetricsProfilerInstance().ValidateDeviceUuid(uuid)) {
+    error = true;
   }
 
   // Check for data validity
-  MetricsProfiler::MetricsProfilerInstance().ValidateData();
+  if (!MetricsProfiler::MetricsProfilerInstance().ValidateData()) {
+    error = true;
+  }
 
   return error ? 1 : 0;
 }

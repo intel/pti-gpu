@@ -23,7 +23,6 @@
 // SYCL material used in this code sample:
 //
 // SYCL Queues (including device selectors and exception handlers)
-// SYCL Custom device selector
 // SYCL Buffers and accessors (communicate data between the host and the
 // device)
 // SYCL Kernels (including parallel_for function and nd-range<3>
