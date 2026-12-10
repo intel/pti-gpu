@@ -154,8 +154,15 @@ PTI SDK supports tracing different types of activities:
 
 **API Tracing:**
 
-* ``PTI_VIEW_RUNTIME_API`` - Runtime API calls (SYCL)
+* ``PTI_VIEW_SYCL_API`` - SYCL host operations: submit, queue and event waits, barriers, host tasks, memcpy, memset, fill and prefetch
+* ``PTI_VIEW_RUNTIME_API`` - Unified Runtime API calls that the SYCL runtime makes
 * ``PTI_VIEW_DRIVER_API`` - Driver/back-end API calls (Level-Zero)
+
+The 3 API views are the levels of one call stack: a SYCL operation calls Unified Runtime APIs, and
+those call Level Zero APIs. All 3 record types are ``pti_view_record_api``. The SYCL and Unified
+Runtime records have ``_api_group`` = ``PTI_API_GROUP_SYCL``; the ``_api_id`` of a SYCL operation
+comes from ``pti_api_id_sycl`` (``pti_sycl_api_ids.h``). All records of one stack share a
+correlation ID with the GPU operations that the stack submits.
 
 **Profiling Support:**
 
@@ -172,6 +179,7 @@ You can enable multiple views simultaneously:
 
    ptiViewEnable(PTI_VIEW_DEVICE_GPU_KERNEL);
    ptiViewEnable(PTI_VIEW_DEVICE_GPU_MEM_COPY);
+   ptiViewEnable(PTI_VIEW_SYCL_API);
    ptiViewEnable(PTI_VIEW_RUNTIME_API);
 
 Running Tests

@@ -51,7 +51,7 @@ Structures
 Record structures contain profiling data passed to callbacks:
 
 * :ref:`pti_view_record_base <pti_view_record_base>` - Base record structure
-* :ref:`pti_view_record_api <pti_view_record_api>` - Runtime API call record
+* :ref:`pti_view_record_api <pti_view_record_api>` - API call record (SYCL, Unified Runtime, Level Zero)
 * :ref:`pti_view_record_kernel <pti_view_record_kernel>` - GPU kernel record
 * :ref:`pti_view_record_kernel_v2 <pti_view_record_kernel_v2>` - GPU kernel record v2 (extended)
 * :ref:`pti_view_record_kernel_v3 <pti_view_record_kernel_v3>` - GPU kernel record v3 (adds the launch geometry and kernel resources)
