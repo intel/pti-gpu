@@ -64,12 +64,15 @@ class SyclGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
       const std::string_view name = kernel->_name;
       const std::size_t work_items =
           name.find("CalculateDotProduct") == std::string_view::npos ? range : 1;
-      EXPECT_THAT(kernel->_group_count, ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
+      EXPECT_THAT(pti::test::utils::ToArray(kernel->_group_count),
+                  ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
           << "Kernel: " << name;
       if (kernel->_group_size[0] == 0) {
-        EXPECT_THAT(kernel->_group_size, ::testing::Each(0U)) << "Kernel: " << name;
+        EXPECT_THAT(pti::test::utils::ToArray(kernel->_group_size), ::testing::Each(0U))
+            << "Kernel: " << name;
       } else {
-        EXPECT_THAT(kernel->_group_size, ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
+        EXPECT_THAT(pti::test::utils::ToArray(kernel->_group_size),
+                    ::testing::ElementsAre(::testing::Gt(0U), 1U, 1U))
             << "Kernel: " << name;
         EXPECT_EQ(std::size_t{kernel->_group_count[0]} * kernel->_group_size[0], work_items)
             << "Kernel: " << name;

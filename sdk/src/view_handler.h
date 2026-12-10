@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "clock_converter.h"
 #include "consumer_thread.h"
@@ -274,25 +275,16 @@ struct PtiViewRecordHandler {
   PtiViewRecordHandler(PtiViewRecordHandler&&) = delete;
   PtiViewRecordHandler& operator=(PtiViewRecordHandler&&) = delete;
 
-  void CleanUp() {
+  void CleanUp() noexcept {
     if (!deinit_) {
+      overhead::overhead_collection_enabled = false;
       try {
-        overhead::overhead_collection_enabled = false;
         DisableTracing();
-      } catch ([[maybe_unused]] const std::exception& e) {
-        SPDLOG_ERROR("Exception caught in {}: {}", __FUNCTION__, e.what());
       } catch (...) {
-        SPDLOG_ERROR("Unknown Exception in {}", __FUNCTION__);
+        //  Still release the collector
       }
-      if (collector_) {
-#if !defined(_WIN32)
-        collector_->DisableTracer();
-#endif
-        // TODO(PTI-446): Add a public function to manually release the collector and reset any PTI
-        // resources. E.g., ptiViewShutdown, ptiShutdown, or something like that.
-        // Use static pointer to avoid leak detectors complaining.
-        [[maybe_unused]] static auto* const released_collector = collector_.release();
-      }
+      // Never let the collector be destroyed, even on failure.
+      ReleaseCollector();
       deinit_ = true;
     }
   }
@@ -301,9 +293,9 @@ struct PtiViewRecordHandler {
 
   inline pti_result FlushBuffers() {
     auto result = consumer_.Push([this]() mutable {
-      view_buffers_.ForEach([this](const auto&, auto&& buffer) {
+      view_buffers_.ForEach([this](const auto&, ViewBuffer& buffer) {
         if (!buffer.IsNull()) {
-          DeliverBuffer(std::move(buffer));
+          DeliverBuffer(std::exchange(buffer, ViewBuffer{}));
         }
       });
     });
@@ -921,15 +913,12 @@ struct PtiViewRecordHandler {
     buffer.Refresh(raw_buffer, buffer_size);
   }
 
-  inline void DeliverBuffer(pti::view::utilities::ViewBuffer&& buffer) {
-    auto buffer_to_deliver = std::move(buffer);
-    {
-      std::lock_guard<std::mutex> cb_lock(deliver_buffer_mtx_);
-      if (buffer_to_deliver.GetBuffer()) {
-        deliver_buffer_(buffer_to_deliver.GetBuffer(), buffer_to_deliver.GetBufferSize(),
-                        buffer_to_deliver.GetValidBytes());
-      }
+  inline void DeliverBuffer(pti::view::utilities::ViewBuffer buffer) {
+    if (!buffer.GetBuffer()) {
+      return;
     }
+    std::lock_guard<std::mutex> cb_lock(deliver_buffer_mtx_);
+    deliver_buffer_(buffer.GetBuffer(), buffer.GetBufferSize(), buffer.GetValidBytes());
   }
 
   inline void DisableTracing() {
@@ -938,6 +927,23 @@ struct PtiViewRecordHandler {
 #endif
     collection_enabled_ = false;
   }
+
+  inline void ReleaseCollector() noexcept {
+    if (collector_) {
+#if !defined(_WIN32)
+      try {
+        collector_->DisableTracer();
+      } catch (...) {
+        // Release the collector even if this fails.
+      }
+#endif
+      // TODO(PTI-446): Add a public function to manually release the collector and reset any PTI
+      // resources. E.g., ptiViewShutdown, ptiShutdown, or something like that.
+      // Use static pointer to avoid leak detectors complaining.
+      [[maybe_unused]] static auto* const released_collector = collector_.release();
+    }
+  }
+
   std::unique_ptr<ZeCollector> collector_ = nullptr;
   std::atomic<bool> collection_enabled_ = false;
   // Internal PTI state.

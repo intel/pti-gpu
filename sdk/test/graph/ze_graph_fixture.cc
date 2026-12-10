@@ -126,9 +126,11 @@ class ZeGraphTestSuite : public pti::test::utils::RecordCollectionFixture {
           std::find_if(std::begin(recorded_launches_), std::end(recorded_launches_),
                        [kernel](const RecordedLaunch& item) { return item.name == kernel->_name; });
       ASSERT_NE(launch, std::end(recorded_launches_)) << "Unexpected kernel: " << kernel->_name;
-      EXPECT_THAT(kernel->_group_count, ::testing::ElementsAreArray(launch->group_count))
+      EXPECT_THAT(pti::test::utils::ToArray(kernel->_group_count),
+                  ::testing::ElementsAreArray(launch->group_count))
           << "Kernel: " << kernel->_name;
-      EXPECT_THAT(kernel->_group_size, ::testing::ElementsAreArray(launch->group_size))
+      EXPECT_THAT(pti::test::utils::ToArray(kernel->_group_size),
+                  ::testing::ElementsAreArray(launch->group_size))
           << "Kernel: " << kernel->_name;
     }
   }

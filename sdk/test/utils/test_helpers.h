@@ -249,6 +249,15 @@ class PtiViewBuffer {
   BufferType buffer_ = nullptr;
 };
 
+// Convert C-style array to std::array. Useful for using C++ to test C-style API (e.g., arrays
+// returned by PTI records)
+template <typename T, std::size_t N>
+inline std::array<T, N> ToArray(const T (&values)[N]) {
+  std::array<T, N> converted{};
+  std::copy(std::cbegin(values), std::cend(values), std::begin(converted));
+  return converted;
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 /// @brief Helper functions for creating "empty" view records.
 template <typename T>

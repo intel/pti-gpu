@@ -11,6 +11,8 @@
 #include <locale>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "pti/pti_callback.h"
 #include "pti/pti_version.h"
@@ -114,7 +116,7 @@ constexpr std::size_t ValidateTimestamps(T... args) {
   return found_issues;
 }
 
-inline std::string StringifyUuid(uint8_t* uuid, std::string additional_string) {
+inline std::string StringifyUuid(uint8_t* uuid, std::string_view additional_string) {
   std::stringstream sstream;
   sstream << additional_string;
   sstream << std::hex << std::setfill('0');
@@ -127,8 +129,8 @@ inline std::string StringifyUuid(uint8_t* uuid, std::string additional_string) {
   return sstream.str();
 }
 
-inline void PrintUuid(uint8_t* uuid, std::string additional_string) {
-  std::cout << StringifyUuid(uuid, std::move(additional_string)) << std::endl;
+inline void PrintUuid(uint8_t* uuid, std::string_view additional_string) {
+  std::cout << StringifyUuid(uuid, additional_string) << std::endl;
 }
 
 inline void DumpRecord(pti_view_record_kernel* record) {

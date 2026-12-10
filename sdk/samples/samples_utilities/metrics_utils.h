@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <iomanip>
 #include <random>
+#include <string_view>
 
 #include "pti/pti_metrics.h"
 #include "samples_utils.h"
@@ -247,7 +248,7 @@ class MetricsProfiler {
   //  supported per device and metrics within each metric group.
   //  if file_name is specified, a file with specified name is used for logging
   //  if fine_name is empty, function will log to console
-  bool InitializeMetricsCollection(bool log_metrics = false, std::string filename = std::string()) {
+  bool InitializeMetricsCollection(bool log_metrics = false, std::string_view filename = {}) {
     // Step1: discover available supported devices
     uint32_t device_count = 0;
     pti_result result = ptiMetricsGetDevices(nullptr, &device_count);
@@ -472,7 +473,7 @@ class MetricsProfiler {
   //  then function will also log calculated data.
   //  if file_name is specified, a file with specified name is used for logging
   //  if fine_name is empty, function will log to std out
-  bool GetCalculatedData(bool log_data = false, std::string filename = std::string()) {
+  bool GetCalculatedData(bool log_data = false, std::string_view filename = {}) {
     if (configured_device_handle_ == nullptr) {
       std::cerr << "In " << __func__ << ", configured_device_handle_ is null" << std::endl;
       return false;

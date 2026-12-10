@@ -3,10 +3,16 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <future>
+#include <memory>
+#include <system_error>
 #include <thread>
 #include <vector>
 
+#include "consumer_thread.h"
 #include "pti/pti_view.h"
 #include "utils/test_helpers.h"
 #include "view_record_info.h"
@@ -47,6 +53,15 @@ std::size_t FillBuffer(pti::view::utilities::ViewBuffer& a_buffer) {
     }
   }
   return bytes_inserted;
+}
+
+std::error_code FutureError(std::future<void>& result) {
+  try {
+    result.get();
+  } catch (const std::future_error& e) {
+    return e.code();
+  }
+  return {};
 }
 
 }  // namespace
@@ -104,9 +119,10 @@ TEST_F(ViewBufferFixtureTest, QueuePop) {
   buf_queue.Push(std::move(standard_buffer_));
   EXPECT_EQ(buf_queue.Size(), static_cast<std::size_t>(1));
   auto consume_buffer = buf_queue.Pop();
-  EXPECT_EQ(consume_buffer.IsNull(), false);
-  EXPECT_EQ(consume_buffer.GetValidBytes(), bytes_inserted_);
-  EXPECT_EQ(consume_buffer.GetBuffer(), underlying_buffer_.data());
+  ASSERT_TRUE(consume_buffer.has_value());
+  EXPECT_EQ(consume_buffer->IsNull(), false);
+  EXPECT_EQ(consume_buffer->GetValidBytes(), bytes_inserted_);
+  EXPECT_EQ(consume_buffer->GetBuffer(), underlying_buffer_.data());
 }
 
 TEST_F(ViewBufferFixtureTest, QueueMultithreadedPopPush) {
@@ -115,9 +131,10 @@ TEST_F(ViewBufferFixtureTest, QueueMultithreadedPopPush) {
   std::thread pop_thread([this, &buf_queue] {
     auto consume_buffer = buf_queue.Pop();
     EXPECT_EQ(buf_queue.Size(), static_cast<std::size_t>(0));
-    EXPECT_EQ(consume_buffer.IsNull(), false);
-    EXPECT_EQ(consume_buffer.GetValidBytes(), bytes_inserted_);
-    EXPECT_EQ(consume_buffer.GetBuffer(), underlying_buffer_.data());
+    ASSERT_TRUE(consume_buffer.has_value());
+    EXPECT_EQ(consume_buffer->IsNull(), false);
+    EXPECT_EQ(consume_buffer->GetValidBytes(), bytes_inserted_);
+    EXPECT_EQ(consume_buffer->GetBuffer(), underlying_buffer_.data());
   });
 
   buf_queue.Push(std::move(standard_buffer_));
@@ -139,66 +156,104 @@ TEST_F(ViewBufferFixtureTest, QueueMultithreadedPushPop) {
 
   // Pop the first buffer
   auto consume_buffer = buf_queue.Pop();
-  EXPECT_EQ(consume_buffer.IsNull(), true);
-  EXPECT_EQ(consume_buffer.GetValidBytes(), static_cast<std::size_t>(0));
-  EXPECT_EQ(consume_buffer.GetBuffer(), nullptr);
+  ASSERT_TRUE(consume_buffer.has_value());
+  EXPECT_EQ(consume_buffer->IsNull(), true);
+  EXPECT_EQ(consume_buffer->GetValidBytes(), static_cast<std::size_t>(0));
+  EXPECT_EQ(consume_buffer->GetBuffer(), nullptr);
   consume_buffer = buf_queue.Pop();
   consume_buffer = buf_queue.Pop();
 
   // Pop the last buffer
   consume_buffer = buf_queue.Pop();
   push_thread.join();
-  EXPECT_EQ(consume_buffer.IsNull(), false);
-  EXPECT_EQ(consume_buffer.GetValidBytes(), bytes_inserted_);
-  EXPECT_EQ(consume_buffer.GetBuffer(), underlying_buffer_.data());
+  ASSERT_TRUE(consume_buffer.has_value());
+  EXPECT_EQ(consume_buffer->IsNull(), false);
+  EXPECT_EQ(consume_buffer->GetValidBytes(), bytes_inserted_);
+  EXPECT_EQ(consume_buffer->GetBuffer(), underlying_buffer_.data());
   EXPECT_EQ(buf_queue.Size(), static_cast<std::size_t>(0));
 }
 
-TEST_F(ViewBufferFixtureTest, QueueMultithreadedWaitUntilEmpty) {
+TEST(ViewBufferQueueCloseTest, PopReturnsNothingOnceClosed) {
   pti::view::utilities::ViewBufferQueue buf_queue;
-
-  std::atomic<bool> stop_consumer = false;
-
   buf_queue.Push(pti::view::utilities::ViewBuffer{});
-  buf_queue.Push(pti::view::utilities::ViewBuffer{});
-
-  std::thread push_thread([this, &buf_queue] {
-    buf_queue.Push(pti::view::utilities::ViewBuffer{});
-    buf_queue.Push(std::move(standard_buffer_));
-  });
-
-  std::thread pop_thread([&buf_queue] {
-    buf_queue.Pop();
-    buf_queue.Pop();
-    buf_queue.Pop();
-    buf_queue.Pop();
-  });
-
-  buf_queue.WaitUntilEmptyOr(stop_consumer);
-  EXPECT_EQ(buf_queue.Size(), static_cast<std::size_t>(0));
-
-  push_thread.join();
-  pop_thread.join();
+  buf_queue.Close();
+  // Queued elements are dropped once closed.
+  EXPECT_FALSE(buf_queue.Pop().has_value());
 }
 
-TEST_F(ViewBufferFixtureTest, QueueMultithreadedWaitUntilEmptyOr) {
+TEST(ViewBufferQueueCloseTest, CloseWakesBlockedPop) {
   pti::view::utilities::ViewBufferQueue buf_queue;
-
-  std::atomic<bool> stop_consumer = false;
-
-  buf_queue.Push(pti::view::utilities::ViewBuffer{});
-
-  std::thread push_thread([this, &buf_queue, &stop_consumer] {
-    buf_queue.Push(pti::view::utilities::ViewBuffer{});
-    stop_consumer = true;
-    buf_queue.Push(pti::view::utilities::ViewBuffer{});
-    buf_queue.Push(std::move(standard_buffer_));
+  std::promise<void> waiting;
+  auto popped = std::async(std::launch::async, [&buf_queue, &waiting] {
+    waiting.set_value();
+    return buf_queue.Pop().has_value();  // blocks: the queue is empty
   });
+  waiting.get_future().wait();
+  buf_queue.Close();
+  EXPECT_FALSE(popped.get());
+}
 
-  buf_queue.WaitUntilEmptyOr(stop_consumer);
-  EXPECT_NE(buf_queue.Size(), static_cast<std::size_t>(0));
+TEST(ViewBufferQueueCloseTest, CloseWakesPushBlockedOnFullQueue) {
+  constexpr std::size_t kBufferQueueSize = 1UL;
+  pti::view::utilities::ViewBufferQueue buf_queue(kBufferQueueSize);
+  buf_queue.Push(pti::view::utilities::ViewBuffer{});
+  std::promise<void> waiting;
+  auto pushed = std::async(std::launch::async, [&buf_queue, &waiting] {
+    waiting.set_value();
+    buf_queue.Push(pti::view::utilities::ViewBuffer{});  // blocks: the queue is full
+  });
+  waiting.get_future().wait();
+  buf_queue.Close();
+  pushed.get();
+  EXPECT_EQ(buf_queue.Size(), static_cast<std::size_t>(1));
+}
 
-  push_thread.join();
+TEST(BufferConsumerTest, RunsDeliveriesUntilDestroyed) {
+  std::atomic<int> ran = 0;
+  {
+    pti::view::BufferConsumer consumer;
+    consumer.PushAndForget([&ran] { ++ran; });
+    consumer.Push([&ran] { ++ran; }).wait();
+  }
+  EXPECT_EQ(ran, 2);
+}
+
+TEST(BufferConsumerTest, PushAfterStopIsDropped) {
+  pti::view::BufferConsumer consumer;
+  consumer.Stop();
+  auto delivered = consumer.Push([] {});
+  ASSERT_EQ(delivered.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+  EXPECT_EQ(FutureError(delivered), std::make_error_code(std::future_errc::broken_promise));
+}
+
+TEST(BufferConsumerTest, DestroyWaitsForActiveDeliveryAndDropsQueued) {
+  std::promise<void> started;
+  auto started_future = started.get_future();
+  std::promise<void> release;
+  auto release_future = release.get_future();
+  std::atomic<bool> active_done = false;
+  std::atomic<bool> queued_ran = false;
+
+  auto consumer = std::make_unique<pti::view::BufferConsumer>();
+  consumer->PushAndForget([&started, &release_future, &active_done] {
+    started.set_value();
+    release_future.wait();
+    active_done = true;
+  });
+  auto queued = consumer->Push([&queued_ran] { queued_ran = true; });
+  started_future.wait();
+
+  // Stop here so the queued delivery is always dropped, whatever the timing.
+  consumer->Stop();
+  auto destroyed = std::async(std::launch::async, [&consumer] { consumer.reset(); });
+  // Destruction blocks while a delivery is still running.
+  EXPECT_EQ(destroyed.wait_for(std::chrono::milliseconds(5)), std::future_status::timeout);
+
+  release.set_value();
+  destroyed.get();
+  EXPECT_TRUE(active_done);
+  EXPECT_FALSE(queued_ran);
+  EXPECT_EQ(FutureError(queued), std::make_error_code(std::future_errc::broken_promise));
 }
 
 TEST(GuardedUnorderedMapTest, ForEach) {

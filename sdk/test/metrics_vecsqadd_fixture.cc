@@ -822,7 +822,7 @@ TEST_F(VecsqaddMetricsFixtureTest, StartCollectionPausedAndResumeAndStopAndCalcu
 
   std::string sample_filename = group_name + "MetricsFixtureTest_TEST.json";
   EXPECT_EQ(metrics_utils::MetricsProfiler::MetricsProfilerInstance().GetCalculatedData(
-                log_data, std::move(sample_filename)),
+                log_data, sample_filename),
             true);
 
   // Add small sleep to wait for the output files to be written

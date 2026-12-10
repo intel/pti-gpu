@@ -7,11 +7,11 @@
 #ifndef LEVELZERO_ZE_EVENT_MANAGERS_H_
 #define LEVELZERO_ZE_EVENT_MANAGERS_H_
 
-#include <assert.h>
 #include <level_zero/ze_api.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cassert>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -79,9 +79,13 @@ class ZeEventView {
   }
 
  private:
-  void Release() {
+  void Release() noexcept {
     if (event_pool_) {
-      event_pool_->ResetEvent(this);
+      try {
+        event_pool_->ResetEvent(this);
+      } catch (...) {
+        // potentially called in destructor - avoid throw
+      }
     }
   }
 
@@ -172,16 +176,25 @@ class ZeEventPool {
   }
 
  private:
-  static void HandleIrrecoverableZeError(ze_result_t result, const char* function_name) {
-    if (result != ZE_RESULT_SUCCESS) {
-      SPDLOG_CRITICAL("{} irrecoverable error: {:x}", function_name, static_cast<uint32_t>(result));
-      PTI_ASSERT(false);  // NOLINT
+  static void HandleIrrecoverableZeError(ze_result_t result, const char* function_name) noexcept {
+    if (result == ZE_RESULT_SUCCESS) {
+      return;
     }
+    try {
+      SPDLOG_CRITICAL("{} irrecoverable error: {:x}", function_name, static_cast<uint32_t>(result));
+    } catch (...) {
+      // silently ignore logging errors.
+    }
+    PTI_ASSERT(false);  // NOLINT
   }
 
-  static void HandleZeError(ze_result_t result, const char* function_name) {
+  static void HandleZeError(ze_result_t result, const char* function_name) noexcept {
     if (result != ZE_RESULT_SUCCESS) {
-      SPDLOG_INFO("{} failed with result: {:x}", function_name, static_cast<uint32_t>(result));
+      try {
+        SPDLOG_INFO("{} failed with result: {:x}", function_name, static_cast<uint32_t>(result));
+      } catch (...) {
+        // silently ignore logging errors.
+      }
     }
   }
 

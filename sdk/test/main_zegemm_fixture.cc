@@ -962,8 +962,10 @@ TEST_F(MainZeFixtureTest, ProfilingSucceededWhenEventPolling) {
   ASSERT_EQ(kernel_records.size(), static_cast<std::size_t>(1));
   EXPECT_GT(kernel_records[0]._end_timestamp, kernel_records[0]._start_timestamp);
   // PTI traces zeKernelSetGroupSize, so it knows the size although the launch doesn't pass it.
-  EXPECT_THAT(kernel_records[0]._group_count, ::testing::ElementsAreArray(gemm_group_count));
-  EXPECT_THAT(kernel_records[0]._group_size, ::testing::ElementsAreArray(gemm_group_size));
+  EXPECT_THAT(pti::test::utils::ToArray(kernel_records[0]._group_count),
+              ::testing::ElementsAreArray(gemm_group_count));
+  EXPECT_THAT(pti::test::utils::ToArray(kernel_records[0]._group_size),
+              ::testing::ElementsAreArray(gemm_group_size));
 }
 
 TEST_F(MainZeFixtureTest, ZeInitializationSucceeded) {

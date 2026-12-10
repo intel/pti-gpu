@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 // =============================================================
+#include <limits.h>
 #include <string.h>
 
 #include "pti/pti_view.h"
@@ -191,10 +192,10 @@ int main(int argc, char* argv[]) {
   unsigned int repeat_count = 1;
   unsigned int size = 2048;
 
-  unsigned long temp = size;
+  unsigned long long temp = size;
   if (argc > 1) {
     char* endptr;
-    temp = strtoul(argv[1], &endptr, 10);
+    temp = strtoull(argv[1], &endptr, 10);
     if (*endptr != '\0' || endptr == argv[1]) {
       fprintf(stderr, "Invalid number format for size: %s\n", argv[1]);
       temp = size;  // Use default value on error
@@ -203,12 +204,12 @@ int main(int argc, char* argv[]) {
   }
   if (argc > 2) {
     char* endptr;
-    temp = strtoul(argv[2], &endptr, 10);
+    temp = strtoull(argv[2], &endptr, 10);
     if (*endptr != '\0' || endptr == argv[2]) {
       fprintf(stderr, "Invalid number format for repeat count: %s\n", argv[2]);
       temp = 1;  // Use default value on error
     }
-    repeat_count = (temp < 1) ? 1 : temp;
+    repeat_count = (temp < 1) ? 1 : (temp > UINT_MAX) ? UINT_MAX : (unsigned int)temp;
   }
 
   for (unsigned i = 0; i < repeat_count; ++i) {

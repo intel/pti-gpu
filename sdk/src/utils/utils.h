@@ -175,7 +175,7 @@ inline UserClock GetUserClock() {
 //  if logfile is empty, then the logger is set to console and it is on
 //  else logfile is not empty, then the logger is set to log file and it is on
 inline std::shared_ptr<spdlog::logger> GetLogStream(bool enable_logging = false,
-                                                    const std::string& logfile = std::string()) {
+                                                    std::string_view logfile = {}) {
   std::shared_ptr<spdlog::logger> logger;
   std::random_device rand_dev;    // uniformly-distributed integer random number generator
   std::mt19937 prng(rand_dev());  // pseudorandom number generator
@@ -190,7 +190,8 @@ inline std::shared_ptr<spdlog::logger> GetLogStream(bool enable_logging = false,
     if (enable_logging) {
       if (!logfile.empty()) {
         // if logfile not empty, then the file is created and the data is logged to it
-        auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logfile, true);
+        auto file_sink =
+            std::make_shared<spdlog::sinks::basic_file_sink_mt>(std::string(logfile), true);
         logger = std::make_shared<spdlog::logger>(
             "file_logger_" + fmt::format("{:x}", rand_num(prng)), file_sink);
       } else {

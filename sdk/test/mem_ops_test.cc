@@ -756,9 +756,11 @@ TEST_F(MemoryCopyP2PTest, RecordsTheDeviceThatExecutedTheCopy) {
     EXPECT_EQ(record->_dst_device_handle, Native(destination_));
   }
   EXPECT_EQ(pull->_device_handle, Native(destination_));
-  EXPECT_THAT(pull->_device_uuid, ::testing::ElementsAreArray(Uuid(destination_)));
+  EXPECT_THAT(pti::test::utils::ToArray(pull->_device_uuid),
+              ::testing::ElementsAreArray(Uuid(destination_)));
   EXPECT_EQ(push->_device_handle, Native(source_));
-  EXPECT_THAT(push->_device_uuid, ::testing::ElementsAreArray(Uuid(source_)));
+  EXPECT_THAT(pti::test::utils::ToArray(push->_device_uuid),
+              ::testing::ElementsAreArray(Uuid(source_)));
 }
 
 // Prefers devices of two cards over two tiles of one card, which share a PCI address.

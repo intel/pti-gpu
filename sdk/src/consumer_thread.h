@@ -20,11 +20,14 @@
  * Windows and Linux is slightly different. https://github.com/microsoft/STL/issues/321
  *
  */
-#include <spdlog/spdlog.h>
-
-#include <atomic>
 #include <future>
 #include <thread>
+#include <utility>
+
+#if defined(_MSC_VER)
+#include <functional>
+#include <memory>
+#endif
 
 #include "view_buffer.h"
 
@@ -52,29 +55,21 @@ constexpr auto kBufQueueDepthMult = 2UL;
  */
 class BufferConsumer {
  public:
-  BufferConsumer() {
-    const auto threads_supported = std::thread::hardware_concurrency();
-    if (threads_supported) {
-      queue_.SetBufferDepth(kBufQueueDepthMult * threads_supported);
-    }
-    consumer_ = std::thread(&BufferConsumer::Run, this);
-  }
+  BufferConsumer() : queue_{QueueDepth()} { consumer_ = std::thread(&BufferConsumer::Run, this); }
 
   BufferConsumer(const BufferConsumer&) = delete;
   BufferConsumer& operator=(const BufferConsumer&) = delete;
   BufferConsumer(BufferConsumer&&) = delete;
   BufferConsumer& operator=(BufferConsumer&&) = delete;
 
-  virtual ~BufferConsumer() {
+  ~BufferConsumer() noexcept {
+    Stop();
     try {
-      Stop();
       if (consumer_.joinable()) {
         consumer_.join();
       }
-    } catch ([[maybe_unused]] const std::exception& e) {
-      SPDLOG_ERROR("Exception caught in {}: {}", __FUNCTION__, e.what());
     } catch (...) {
-      SPDLOG_ERROR("Unknown caught in {}", __FUNCTION__);
+      // swallow exceptions in destructor. We don't want to throw from a destructor.
     }
   }
 
@@ -86,9 +81,9 @@ class BufferConsumer {
    * \return std::future<void> lets us wait for the result (useful for flush)
    */
   template <typename T>
-  inline auto Push(T&& callable) {
+  auto Push(T&& callable) {
 #if !defined(_MSC_VER)
-    auto delivery = std::packaged_task<void()>(std::move(callable));
+    auto delivery = std::packaged_task<void()>(std::forward<T>(callable));
     auto delivery_future = delivery.get_future();
     queue_.Push(std::move(delivery));
 #else
@@ -106,9 +101,9 @@ class BufferConsumer {
    * \param callable (callable object: functor, lambda, function)
    */
   template <typename T>
-  inline void PushAndForget(T&& callable) {
+  void PushAndForget(T&& callable) {
 #if !defined(_MSC_VER)
-    queue_.Push(std::packaged_task<void()>(std::move(callable)));
+    queue_.Push(std::packaged_task<void()>(std::forward<T>(callable)));
 #else
     auto ptr = std::make_shared<T>(std::move(callable));
     queue_.Push([ptr = std::move(ptr)]() { return (*ptr)(); });
@@ -120,27 +115,25 @@ class BufferConsumer {
    * Signal to the consumer thread to stop
    *
    * \warning should rarely be used. Stops PTI's global buffer consumer
+   *
+   * Closes the queue: the thread exits after its current delivery, and queued
+   * and later deliveries are dropped.
    */
-  inline void Stop() {
-    stop_thread_ = true;
-    queue_.ResetBufferDepth();
-#if !defined(_MSC_VER)
-    queue_.Push(std::packaged_task<void()>([] {}));
-#else
-    queue_.Push(std::function<void()>([] {}));
-#endif
-  }
+  void Stop() noexcept { queue_.Close(); }
 
  private:
+  static std::size_t QueueDepth() {
+    const auto threads_supported = std::thread::hardware_concurrency();
+    return threads_supported ? kBufQueueDepthMult * threads_supported : kDefaultBufferQueueDepth;
+  }
+
   void Run() {
-    while (!stop_thread_) {
-      auto delivery = queue_.Pop();
-      delivery();
+    while (auto delivery = queue_.Pop()) {
+      (*delivery)();
     }
   }
 
-  std::atomic<bool> stop_thread_ = false;
-  utilities::ViewRecordBufferQueue<TaskType> queue_{kDefaultBufferQueueDepth};
+  utilities::ViewRecordBufferQueue<TaskType> queue_;
   std::thread consumer_;
 };
 }  // namespace pti::view

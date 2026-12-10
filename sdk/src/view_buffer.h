@@ -3,16 +3,16 @@
 //
 // SPDX-License-Identifier: MIT
 // =============================================================
-// LICENSE HERE
 
-#ifndef SRC_VIEW_BUFFER_H_
-#define SRC_VIEW_BUFFER_H_
-
-#include <assert.h>
+#ifndef PTI_SRC_VIEW_BUFFER_H_
+#define PTI_SRC_VIEW_BUFFER_H_
 
 #include <array>
+#include <atomic>
+#include <cassert>
 #include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -38,7 +38,7 @@ struct ViewRecordBuffer {
   ViewRecordBuffer(const ViewRecordBuffer&) = delete;
   ViewRecordBuffer& operator=(const ViewRecordBuffer&) = delete;
 
-  ViewRecordBuffer(ViewRecordBuffer&& other)
+  ViewRecordBuffer(ViewRecordBuffer&& other) noexcept
       : buf_(std::exchange(other.buf_, nullptr)),
         size_(std::exchange(other.size_, 0)),
         pos_(std::exchange(other.pos_, 0)) {}
@@ -156,18 +156,29 @@ struct ViewRecordBufferQueue {
 
   inline void Push(T&& buffer) {
     std::unique_lock<std::mutex> buffer_lock(buffer_queue_mtx_);
-    if (buffer_depth_.has_value()) {
-      buffer_available_.wait(buffer_lock, [this] { return buffer_queue_.size() < buffer_depth_; });
+    buffer_available_.wait(buffer_lock,
+                           [this] { return closed_ || buffer_queue_.size() < buffer_depth_; });
+    if (closed_) {
+      return;
     }
     buffer_queue_.push(std::move(buffer));
     buffer_lock.unlock();
     buffer_available_.notify_one();
   }
 
-  inline T Pop() {
+  /**
+   * \internal
+   * Waits for an element and returns it. Returns nothing once the queue is
+   * closed, even if it still holds elements.
+   */
+  inline std::optional<T> Pop() {
     std::unique_lock<std::mutex> buffer_lock(buffer_queue_mtx_);
-    buffer_available_.wait(buffer_lock, [this] { return !buffer_queue_.empty(); });
-    auto buffer = std::move(buffer_queue_.front());
+    buffer_available_.wait(buffer_lock, [this] { return closed_ || !buffer_queue_.empty(); });
+    if (closed_) {
+      return std::nullopt;
+    }
+    assert(!buffer_queue_.empty());
+    std::optional<T> buffer{std::move(buffer_queue_.front())};
     buffer_queue_.pop();
     buffer_lock.unlock();
     buffer_available_.notify_all();
@@ -175,25 +186,24 @@ struct ViewRecordBufferQueue {
     return buffer;
   }
 
-  template <typename Condition>
-  inline void WaitUntilEmptyOr(const Condition& cond) {
-    std::unique_lock<std::mutex> buffer_lock(buffer_queue_mtx_);
-    buffer_available_.wait(buffer_lock, [this, &cond] { return buffer_queue_.empty() || cond; });
+  /**
+   * \internal
+   * Closes the queue by waking all waiters and setting a flag.
+   */
+  inline void Close() noexcept {
+    closed_ = true;
+    try {
+      // Lock once so a thread about to wait can't miss the notification.
+      const std::lock_guard<std::mutex> buffer_lock(buffer_queue_mtx_);
+    } catch (...) {
+      // notify anyway
+    }
+    buffer_available_.notify_all();
   }
 
   inline std::size_t Size() {
     std::lock_guard<std::mutex> buffer_lock(buffer_queue_mtx_);
     return std::size(buffer_queue_);
-  }
-
-  inline void ResetBufferDepth() {
-    std::lock_guard<std::mutex> buffer_lock(buffer_queue_mtx_);
-    buffer_depth_.reset();
-  }
-
-  inline void SetBufferDepth(std::size_t depth) {
-    std::lock_guard<std::mutex> buffer_lock(buffer_queue_mtx_);
-    buffer_depth_ = depth;
   }
 
   ~ViewRecordBufferQueue() = default;
@@ -202,7 +212,8 @@ struct ViewRecordBufferQueue {
   std::queue<T> buffer_queue_;
   mutable std::mutex buffer_queue_mtx_;
   std::condition_variable buffer_available_;
-  std::optional<std::size_t> buffer_depth_;
+  std::size_t buffer_depth_ = (std::numeric_limits<std::size_t>::max)();
+  std::atomic<bool> closed_ = false;
 };
 
 /**
@@ -351,4 +362,4 @@ using ViewBufferTable = GuardedUnorderedMap<KeyT, ViewBuffer>;
 }  // namespace view
 }  // namespace pti
 
-#endif  // SRC_VIEW_BUFFER_H_
+#endif  // PTI_SRC_VIEW_BUFFER_H_
