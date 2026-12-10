@@ -391,10 +391,8 @@ typedef struct pti_view_record_memory_copy {
   pti_backend_queue_t _queue_handle;                //!< Device back-end queue handle
   pti_backend_ctx_t _context_handle;                //!< Context handle
   const char* _name;                                //!< Back-end API name making a memory copy
-  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< Source or Destination Device pci_address
-                                                    //!< Only a single device is represented by
-                                                    //!< this record
-  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Source or Destination Device uuid
+  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< PCI address of the executing device
+  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Uuid of the executing device
   uint64_t _mem_op_id;                              //!< Memory operation ID, unique among
                                                     //!< all memory operations instances
   uint32_t _correlation_id;                         //!< ID that correlates this record with records
@@ -421,10 +419,8 @@ typedef struct pti_view_record_memory_copy_v2 {
   pti_backend_queue_t _queue_handle;                //!< Device back-end queue handle
   pti_backend_ctx_t _context_handle;                //!< Context handle
   const char* _name;                                //!< Back-end API name making a memory copy
-  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< Source or Destination Device pci_address
-                                                    //!< Only a single device is represented by
-                                                    //!< this record
-  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Source or Destination Device uuid
+  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< PCI address of the executing device
+  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Uuid of the executing device
   uint64_t _mem_op_id;                              //!< Memory operation ID, unique among
                                                     //!< all memory operations instances
   uint32_t _correlation_id;                         //!< ID that correlates this record with records
@@ -565,8 +561,8 @@ typedef struct pti_view_record_memory_fill {
   pti_backend_queue_t _queue_handle;                //!< Device back-end queue handle
   pti_backend_ctx_t _context_handle;                //!< Context handle
   const char* _name;                                //!< Back-end API name making a memory fill
-  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< Device pci_address
-  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Device uuid
+  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< PCI address of the executing device
+  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Uuid of the executing device
   uint64_t _mem_op_id;                              //!< Memory operation ID,
                                                     //!< unique among all memory operations instances
   uint32_t _correlation_id;                         //!< ID that correlates this record with records of other Views
@@ -591,8 +587,8 @@ typedef struct pti_view_record_memory_fill_v2 {
   pti_backend_queue_t _queue_handle;                //!< Device back-end queue handle
   pti_backend_ctx_t _context_handle;                //!< Context handle
   const char* _name;                                //!< Back-end API name making a memory fill
-  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< Device pci_address
-  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Device uuid
+  char _pci_address[PTI_MAX_PCI_ADDRESS_SIZE];      //!< PCI address of the executing device
+  uint8_t _device_uuid[PTI_MAX_DEVICE_UUID_SIZE];   //!< Uuid of the executing device
   uint64_t _mem_op_id;                              //!< Memory operation ID,
                                                     //!< unique among all memory operations instances
   uint32_t _correlation_id;                         //!< ID that correlates this record with records of other Views

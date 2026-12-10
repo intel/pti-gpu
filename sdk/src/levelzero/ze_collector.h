@@ -1277,7 +1277,10 @@ class ZeCollector {
       rec.tile_ = tile;
       auto it = device_descriptors_.find(command->device);
       PTI_ASSERT(it != device_descriptors_.end());
-      rec.pci_prop_ = it->second.pci_properties;
+      // CopyDeviceUuid below may insert into device_descriptors_: a rehash invalidates `it`, but
+      // not a reference to the element.
+      const ZeDeviceDescriptor& device_desc = it->second;
+      rec.pci_prop_ = device_desc.pci_properties;
       rec.name_ = std::move(name);
       rec.queue_ = command->queue;
       rec.device_ = command->device;
@@ -1301,9 +1304,8 @@ class ZeCollector {
       rec.command_type_ = command->props.type;
       if (command->props.type == KernelCommandType::kMemory) {
         rec.exec_device_ = command->device;
-        if (command->device != nullptr) {
-          CopyDeviceUuid(command->device, static_cast<uint8_t*>(rec.exec_device_uuid));
-        }
+        rec.exec_pci_prop_ = device_desc.pci_properties;
+        std::copy_n(device_desc.uuid.id, ZE_MAX_DEVICE_UUID_SIZE, rec.exec_device_uuid);
         rec.device_ = command->props.src_device;
         rec.dst_device_ = command->props.dst_device;
         if (command->props.src_device != nullptr) {

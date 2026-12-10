@@ -3,7 +3,10 @@
 #include <level_zero/ze_api.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <sycl/sycl.hpp>
 #include <vector>
 
@@ -474,6 +477,41 @@ TEST_F(MemoryOperationFixtureTest, SyclRuntimeRecordsDetected) {
   EXPECT_EQ(sycl_memcpy_seen, true);
 }
 
+namespace {
+// Throws for a device of another backend: the fixtures skip their tests on those.
+ze_device_handle_t Native(const sycl::device& device) {
+  return sycl::get_native<sycl::backend::ext_oneapi_level_zero>(device);
+}
+
+std::vector<uint8_t> Uuid(const sycl::device& device) {
+  const auto uuid = device.get_info<sycl::ext::intel::info::device::uuid>();
+  return {uuid.begin(), uuid.end()};
+}
+
+// Formatted as the records format it, with a zero address where the driver does not report it.
+std::string PciAddress(const sycl::device& device) {
+  ze_pci_ext_properties_t props{};
+  props.stype = ZE_STRUCTURE_TYPE_PCI_EXT_PROPERTIES;
+  if (zeDevicePciGetPropertiesExt(Native(device), &props) != ZE_RESULT_SUCCESS) {
+    props.address = {};
+  }
+  std::array<char, PTI_MAX_PCI_ADDRESS_SIZE> address{};
+  std::snprintf(address.data(), address.size(), "%x:%x:%x.%x", props.address.domain,
+                props.address.bus, props.address.device, props.address.function);
+  return address.data();
+}
+
+// A copy or a fill runs on the device of the queue it is submitted to, whichever device its
+// memory belongs to.
+template <typename Record>
+void ExpectExecutedOn(const Record& record, const sycl::device& device) {
+  SCOPED_TRACE(record._name);
+  EXPECT_EQ(record._device_handle, Native(device));
+  EXPECT_THAT(record._device_uuid, ::testing::ElementsAreArray(Uuid(device)));
+  EXPECT_STREQ(record._pci_address, PciAddress(device).c_str());
+}
+}  // namespace
+
 // TODO(PTI): Right now, each member of MemoryOperationFixtureTests runs the
 // same P2pTest, which is way overkill for simple memory functional tests. This new fixture will run
 // each scenario independently.
@@ -499,8 +537,7 @@ class MemoryOperationTest : public ::pti::test::utils::RecordCollectionFixture {
   // The Level Zero handle of the device that runs the operations of queue_: copy and fill records
   // must report it in _device_handle (PTI-588), also when the source is host memory.
   pti_device_handle_t QueueDevice() const {
-    return static_cast<pti_device_handle_t>(
-        sycl::get_native<sycl::backend::ext_oneapi_level_zero>(queue_.get_device()));
+    return static_cast<pti_device_handle_t>(Native(queue_.get_device()));
   }
 
   sycl::queue queue_;
@@ -581,6 +618,64 @@ TEST_F(MemoryOperationTest, SuccessfulMemCopyUserAllocated) {
   }
 }
 
+TEST_F(MemoryOperationTest, MemCopyRecordsTheDeviceThatExecutedIt) {
+  constexpr std::size_t kCount = 16;
+  constexpr std::size_t kBytes = kCount * sizeof(int);
+  auto host = pti::test::utils::CreateHostUsmVector<int>(queue_, kCount);
+  auto other_host = pti::test::utils::CreateHostUsmVector<int>(queue_, kCount);
+  auto device = pti::test::utils::CreateDeviceUsmVector<int>(queue_, kCount);
+  auto other_device = pti::test::utils::CreateDeviceUsmVector<int>(queue_, kCount);
+
+  InitCollection();
+  EnableViews(PTI_VIEW_DEVICE_GPU_MEM_COPY);
+  queue_.memcpy(device.get(), host.get(), kBytes).wait();
+  queue_.memcpy(host.get(), device.get(), kBytes).wait();
+  queue_.memcpy(other_device.get(), device.get(), kBytes).wait();
+  queue_.memcpy(other_host.get(), host.get(), kBytes).wait();
+  FinalizeCollection();
+
+  auto& records = record_storage_.memcpy_records;
+  ASSERT_EQ(std::size(records), 4);
+  std::sort(records.begin(), records.end(), [](const auto* first, const auto* second) {
+    return first->_start_timestamp < second->_start_timestamp;
+  });
+  constexpr std::array kTypes{PTI_VIEW_MEMCPY_TYPE_H2D, PTI_VIEW_MEMCPY_TYPE_D2H,
+                              PTI_VIEW_MEMCPY_TYPE_D2D, PTI_VIEW_MEMCPY_TYPE_H2H};
+  for (std::size_t i = 0; i < kTypes.size(); ++i) {
+    const auto* record = reinterpret_cast<const pti_view_record_memory_copy_v2*>(records[i]);
+    EXPECT_EQ(record->_memcpy_type, kTypes[i]);
+    ExpectExecutedOn(*record, queue_.get_device());
+  }
+}
+
+TEST_F(MemoryOperationTest, MemFillRecordsTheDeviceThatExecutedIt) {
+  constexpr std::size_t kCount = 16;
+  constexpr std::size_t kBytes = kCount * sizeof(int);
+  auto device = pti::test::utils::CreateDeviceUsmVector<int>(queue_, kCount);
+  auto shared = pti::test::utils::CreateSharedUsmVector<int>(queue_, kCount);
+  auto host = pti::test::utils::CreateHostUsmVector<int>(queue_, kCount);
+
+  InitCollection();
+  EnableViews(PTI_VIEW_DEVICE_GPU_MEM_FILL);
+  queue_.memset(device.get(), 0, kBytes).wait();
+  queue_.memset(shared.get(), 0, kBytes).wait();
+  queue_.memset(host.get(), 0, kBytes).wait();
+  FinalizeCollection();
+
+  auto& records = record_storage_.memfill_records;
+  ASSERT_EQ(std::size(records), 3);
+  std::sort(records.begin(), records.end(), [](const auto* first, const auto* second) {
+    return first->_start_timestamp < second->_start_timestamp;
+  });
+  constexpr std::array kTypes{PTI_VIEW_MEMORY_TYPE_DEVICE, PTI_VIEW_MEMORY_TYPE_SHARED,
+                              PTI_VIEW_MEMORY_TYPE_HOST};
+  for (std::size_t i = 0; i < kTypes.size(); ++i) {
+    const auto* record = reinterpret_cast<const pti_view_record_memory_fill_v2*>(records[i]);
+    EXPECT_EQ(record->_mem_type, kTypes[i]);
+    ExpectExecutedOn(*record, queue_.get_device());
+  }
+}
+
 // A peer-to-peer copy runs on the device of the queue it is submitted to: the destination
 // device when it pulls the data from its peer, the source device when it pushes them.
 class MemoryCopyP2PTest : public ::pti::test::utils::RecordCollectionFixture {
@@ -588,14 +683,18 @@ class MemoryCopyP2PTest : public ::pti::test::utils::RecordCollectionFixture {
   void SetUp() override {
     std::vector<sycl::device> devices;
     try {
-      devices = sycl::platform(sycl::gpu_selector_v).get_devices();
+      const sycl::platform platform(sycl::gpu_selector_v);
+      // PTI traces Level Zero, and Native() needs a Level Zero device.
+      if (platform.get_backend() != sycl::backend::ext_oneapi_level_zero) {
+        GTEST_SKIP() << "The SYCL GPU platform does not use the Level Zero backend";
+      }
+      devices = platform.get_devices();
     } catch (const sycl::exception& e) {
       GTEST_SKIP() << "No SYCL GPU platform available: " << e.what();
     }
     for (const auto& source : devices) {
       for (const auto& destination : devices) {
-        if (source != destination && SameModel(source, destination) &&
-            CanAccessPeer(source, destination) && CanAccessPeer(destination, source)) {
+        if (ArePeers(source, destination)) {
           source_ = source;
           destination_ = destination;
           return;
@@ -605,31 +704,21 @@ class MemoryCopyP2PTest : public ::pti::test::utils::RecordCollectionFixture {
     GTEST_SKIP() << "No pair of devices of the same model with peer access";
   }
 
-  static ze_device_handle_t Native(const sycl::device& device) {
-    return sycl::get_native<sycl::backend::ext_oneapi_level_zero>(device);
-  }
-
-  static ze_device_properties_t Properties(const sycl::device& device) {
-    ze_device_properties_t props{};
-    props.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES_1_2;
-    EXPECT_EQ(zeDeviceGetProperties(Native(device), &props), ZE_RESULT_SUCCESS);
-    return props;
+  static bool ArePeers(const sycl::device& device, const sycl::device& peer) {
+    return device != peer && SameModel(device, peer) && CanAccessPeer(device, peer) &&
+           CanAccessPeer(peer, device);
   }
 
   // An integrated and a discrete GPU may report peer access and still crash on a copy.
   static bool SameModel(const sycl::device& device, const sycl::device& peer) {
-    return Properties(device).deviceId == Properties(peer).deviceId;
+    using sycl::ext::intel::info::device::device_id;
+    return device.get_info<device_id>() == peer.get_info<device_id>();
   }
 
   static bool CanAccessPeer(const sycl::device& device, const sycl::device& peer) {
     ze_bool_t can_access = 0;
     return zeDeviceCanAccessPeer(Native(device), Native(peer), &can_access) == ZE_RESULT_SUCCESS &&
            can_access;
-  }
-
-  static std::vector<uint8_t> Uuid(const sycl::device& device) {
-    const auto props = Properties(device);
-    return {std::begin(props.uuid.id), std::end(props.uuid.id)};
   }
 
   sycl::device source_;
@@ -670,6 +759,57 @@ TEST_F(MemoryCopyP2PTest, RecordsTheDeviceThatExecutedTheCopy) {
   EXPECT_THAT(pull->_device_uuid, ::testing::ElementsAreArray(Uuid(destination_)));
   EXPECT_EQ(push->_device_handle, Native(source_));
   EXPECT_THAT(push->_device_uuid, ::testing::ElementsAreArray(Uuid(source_)));
+}
+
+// Prefers devices of two cards over two tiles of one card, which share a PCI address.
+class PeerMemoryTest : public MemoryCopyP2PTest {
+ protected:
+  void SetUp() override {
+    MemoryCopyP2PTest::SetUp();
+    if (IsSkipped()) {
+      return;
+    }
+    const auto devices = source_.get_platform().get_devices();
+    for (const auto& source : devices) {
+      for (const auto& destination : devices) {
+        if (PciAddress(source) != PciAddress(destination) && ArePeers(source, destination)) {
+          source_ = source;
+          destination_ = destination;
+          return;
+        }
+      }
+    }
+  }
+};
+
+// No command is peer-to-peer, yet the memory belongs to another device than the one that runs
+// them.
+TEST_F(PeerMemoryTest, RecordsTheDeviceThatExecutedACopyOrFillOfPeerMemory) {
+  const sycl::context context({source_, destination_});
+  const sycl::property_list in_order{sycl::property::queue::in_order()};
+  sycl::queue on_source(context, source_, in_order);
+  sycl::queue on_destination(context, destination_, in_order);
+  constexpr std::size_t kCount = 16;
+  constexpr std::size_t kBytes = kCount * sizeof(int);
+  auto peer_memory = pti::test::utils::CreateDeviceUsmVector<int>(on_source, kCount);
+  auto host = pti::test::utils::CreateHostUsmVector<int>(on_source, kCount);
+
+  InitCollection();
+  EnableViews(PTI_VIEW_DEVICE_GPU_MEM_COPY, PTI_VIEW_DEVICE_GPU_MEM_FILL);
+  on_destination.memcpy(peer_memory.get(), host.get(), kBytes).wait();
+  on_destination.memcpy(host.get(), peer_memory.get(), kBytes).wait();
+  on_destination.memset(peer_memory.get(), 0, kBytes).wait();
+  FinalizeCollection();
+
+  ASSERT_EQ(std::size(record_storage_.memcpy_records), 2);
+  ASSERT_EQ(std::size(record_storage_.memfill_records), 1);
+  for (const auto* record : record_storage_.memcpy_records) {
+    ExpectExecutedOn(*reinterpret_cast<const pti_view_record_memory_copy_v2*>(record),
+                     destination_);
+  }
+  ExpectExecutedOn(
+      *reinterpret_cast<const pti_view_record_memory_fill_v2*>(record_storage_.memfill_records[0]),
+      destination_);
 }
 
 TEST(MemoryTypeStringificationTest, ToStringReturnsCorrectStringsForAllMemoryTypes) {

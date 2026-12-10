@@ -92,6 +92,7 @@ struct ZeKernelCommandExecutionRecord {
   // Device of the queue a memory command was submitted to (unset for other commands).
   ze_device_handle_t exec_device_ = nullptr;
   uint8_t exec_device_uuid[PTI_MAX_DEVICE_UUID_SIZE]{};
+  ze_pci_ext_properties_t exec_pci_prop_{};
 
   bool implicit_scaling_;
   std::string name_;

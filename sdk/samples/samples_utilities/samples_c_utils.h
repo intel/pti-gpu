@@ -76,10 +76,10 @@ void DumpRecordMemoryCopy(pti_view_record_memory_copy* record) {
   if (NULL == record) return;
 
   printf("Memory Op: %s\n", record->_name);
-  printf("Memory Device: %s\n", record->_pci_address);
+  printf("Executing Device: %s\n", record->_pci_address);
 
   // Print UUID
-  printf("Memory Device UUID: ");
+  printf("Executing Device UUID: ");
   for (uint32_t i = 1; i <= PTI_MAX_DEVICE_UUID_SIZE; ++i) {
     printf("%02x", record->_device_uuid[PTI_MAX_DEVICE_UUID_SIZE - i]);
     if (i == 4 || i == 6 || i == 8 || i == 10) printf("-");
@@ -149,10 +149,10 @@ void DumpRecordMemoryFill(pti_view_record_memory_fill* record) {
   if (NULL == record) return;
 
   printf("Memory Op: %s\n", record->_name);
-  printf("Memory Device: %s\n", record->_pci_address);
+  printf("Executing Device: %s\n", record->_pci_address);
 
   // Print UUID
-  printf("Memory Device UUID: ");
+  printf("Executing Device UUID: ");
   for (uint32_t i = 1; i <= PTI_MAX_DEVICE_UUID_SIZE; ++i) {
     printf("%02x", record->_device_uuid[PTI_MAX_DEVICE_UUID_SIZE - i]);
     if (i == 4 || i == 6 || i == 8 || i == 10) printf("-");

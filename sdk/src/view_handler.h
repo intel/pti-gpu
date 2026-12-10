@@ -1068,23 +1068,13 @@ inline void GenerateExternalCorrelationRecords(const ZeKernelCommandExecutionRec
   thread_local_map_ext_corrid_vectors_deferred_erase.clear();
 }
 
+// A memory command runs on the device of the queue it was submitted to, whichever device its
+// memory belongs to.
 template <typename T>
-inline void SetMemCpyIds(T& record, const ZeKernelCommandExecutionRecord& rec) {
-  if (rec.device_ != nullptr) {
-    GetDeviceId(record._pci_address, rec.pci_prop_);
-    std::copy_n(rec.src_device_uuid, PTI_MAX_DEVICE_UUID_SIZE, record._device_uuid);
-    SetMemCopyType<T>(record, rec);
-    return;
-  }
-
-  if (rec.dst_device_ != nullptr) {
-    GetDeviceId(record._pci_address, rec.dst_pci_prop_);
-  } else {
-    memset(record._pci_address, 0, PTI_MAX_PCI_ADDRESS_SIZE);
-  }
-
-  std::copy_n(rec.dst_device_uuid, PTI_MAX_DEVICE_UUID_SIZE, record._device_uuid);
-  SetMemCopyType<T>(record, rec);
+inline void SetExecDeviceIds(T& record, const ZeKernelCommandExecutionRecord& rec) {
+  GetDeviceId(record._pci_address, rec.exec_pci_prop_);
+  std::copy_n(rec.exec_device_uuid, PTI_MAX_DEVICE_UUID_SIZE, record._device_uuid);
+  record._device_handle = static_cast<pti_device_handle_t>(rec.exec_device_);
 }
 
 template <typename T>
@@ -1140,9 +1130,9 @@ inline void MemCopyP2PEvent(const ZeKernelCommandExecutionRecord& rec) {
 inline void MemCopyEvent(const ZeKernelCommandExecutionRecord& rec) {
   pti_view_record_memory_copy_v2 record;
   DoCommonMemCopy(record, rec);
-  SetMemCpyIds(record, rec);
+  SetMemCopyType(record, rec);
+  SetExecDeviceIds(record, rec);
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_DEVICE_GPU_MEM_COPY;
-  record._device_handle = static_cast<pti_device_handle_t>(rec.exec_device_);
   Instance().InsertRecord(record, record._thread_id);
 }
 
@@ -1168,14 +1158,8 @@ inline void MemFillEvent(const ZeKernelCommandExecutionRecord& rec) {
 
   record._view_kind._view_kind = pti_view_kind::PTI_VIEW_DEVICE_GPU_MEM_FILL;
 
-  GetDeviceId(record._pci_address, rec.pci_prop_);
   SetMemFillType(record, rec);
-
-  // for MemoryFill op the reported UUID is the destination device, where fill happens
-  std::copy_n(rec.dst_device_uuid, PTI_MAX_DEVICE_UUID_SIZE, record._device_uuid);
-
-  // the reported handle is the device that executed the fill
-  record._device_handle = static_cast<pti_device_handle_t>(rec.exec_device_);
+  SetExecDeviceIds(record, rec);
   record._engine_ordinal = rec.engine_ordinal_;
   record._engine_index = rec.engine_index_;
   Instance().InsertRecord(record, record._thread_id);

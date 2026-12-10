@@ -191,8 +191,8 @@ inline void DumpRecord(pti_view_record_memory_copy* record) {
   if (nullptr == record) return;
 
   std::cout << "Memory Op: " << record->_name << '\n';
-  std::cout << "Memory Device: " << record->_pci_address << '\n';
-  PrintUuid(record->_device_uuid, "Memory Device UUID: ");
+  std::cout << "Executing Device: " << record->_pci_address << '\n';
+  PrintUuid(record->_device_uuid, "Executing Device UUID: ");
   std::cout << "Memory Op Execution Time: "
             << AposFormat(record->_end_timestamp - record->_start_timestamp) << " ns" << '\n';
   std::cout << "               Memory Op Append Time: " << AposFormat(record->_append_timestamp)
@@ -271,8 +271,8 @@ inline void DumpRecord(pti_view_record_memory_copy_p2p_v2* record) {
 inline void DumpRecord(pti_view_record_memory_fill* record) {
   if (nullptr == record) return;
   std::cout << "Memory Op: " << record->_name << '\n';
-  std::cout << "Memory Device: " << record->_pci_address << '\n';
-  PrintUuid(record->_device_uuid, "Memory Device UUID: ");
+  std::cout << "Executing Device: " << record->_pci_address << '\n';
+  PrintUuid(record->_device_uuid, "Executing Device UUID: ");
   std::cout << "Memory Op Execution Time: "
             << AposFormat(record->_end_timestamp - record->_start_timestamp) << " ns" << '\n';
   std::cout << "               Memory Op Append Time: " << AposFormat(record->_append_timestamp)
