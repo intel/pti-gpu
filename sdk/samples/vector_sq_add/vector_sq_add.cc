@@ -5,6 +5,7 @@
 // Based on Vector Add example from OneAPI samples
 // ==============================================================
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -174,7 +175,7 @@ std::map<std::pair<pti_view_external_kind, uint64_t>, std::vector<uint32_t> > ex
 std::map<uint32_t, std::string> runtime_enq_2_gpu_kernel_name_map;
 std::map<uint32_t, std::string> runtime_enq_2_gpu_mem_op_name_map;
 
-int main() {
+static int RunSample() {
   int exit_code = EXIT_SUCCESS;
 
   try {
@@ -368,4 +369,17 @@ int main() {
     exit_code = EXIT_FAILURE;
   }
   return exit_code;
+}
+
+int main() {
+  try {
+    return RunSample();
+  } catch (const sycl::exception &e) {
+    std::fprintf(stderr, "Error: SYCL exception: %s\n", e.what());
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "Error: exception: %s\n", e.what());
+  } catch (...) {
+    std::fputs("Error: unknown exception\n", stderr);
+  }
+  return EXIT_FAILURE;
 }

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -385,11 +386,11 @@ int main(int argc, char *argv[]) {
   try {
     return RunSample(argc, argv);
   } catch (const sycl::exception &e) {
-    std::cerr << "Error: SYCL exception: " << e.what() << '\n';
+    std::fprintf(stderr, "Error: SYCL exception: %s\n", e.what());
   } catch (const std::exception &e) {
-    std::cerr << "Error: exception: " << e.what() << '\n';
+    std::fprintf(stderr, "Error: exception: %s\n", e.what());
   } catch (...) {
-    std::cerr << "Error: unknown exception" << '\n';
+    std::fputs("Error: unknown exception\n", stderr);
   }
   return EXIT_FAILURE;
 }

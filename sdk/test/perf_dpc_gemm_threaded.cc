@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <iomanip>
@@ -462,7 +463,7 @@ struct JoinThreads {
   }
 };
 
-int main(int argc, char* argv[]) {
+static int RunTest(int argc, char* argv[]) {
   int exit_code = EXIT_SUCCESS;
   unsigned thread_count = default_thread_count;
   unsigned repeat_count = default_repetition_per_thread;
@@ -707,4 +708,15 @@ int main(int argc, char* argv[]) {
     exit_code = EXIT_FAILURE;
   }
   return exit_code;
+}
+
+int main(int argc, char* argv[]) {
+  try {
+    return RunTest(argc, argv);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "Error: exception: %s\n", e.what());
+  } catch (...) {
+    std::fputs("Error: unknown exception\n", stderr);
+  }
+  return EXIT_FAILURE;
 }

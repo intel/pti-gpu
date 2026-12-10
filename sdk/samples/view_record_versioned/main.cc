@@ -44,6 +44,7 @@
 #include <string.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <sycl/sycl.hpp>
@@ -414,7 +415,7 @@ void Usage(const char *name) {
             << "], [repetition count, default=1]] \n";
 }
 
-int main(int argc, char *argv[]) {
+static int RunSample(int argc, char *argv[]) {
   int exit_code = EXIT_SUCCESS;
   // Query the PTI library version at runtime to determine which view record
   // structures to use when parsing buffers. Newer versions (>= 0.18) provide
@@ -507,4 +508,17 @@ int main(int argc, char *argv[]) {
   PTI_CHECK_SUCCESS(ptiFlushAllViews());
 
   return exit_code;
+}
+
+int main(int argc, char *argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception &e) {
+    std::fprintf(stderr, "Error: SYCL exception: %s\n", e.what());
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "Error: exception: %s\n", e.what());
+  } catch (...) {
+    std::fputs("Error: unknown exception\n", stderr);
+  }
+  return EXIT_FAILURE;
 }

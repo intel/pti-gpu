@@ -290,7 +290,7 @@ static bool RunWorkloads(const sycl::device& device, const SampleConfig& config)
   }
 }
 
-int main(int argc, char* argv[]) try {
+static int RunSample(int argc, char* argv[]) try {
   // Parse command line arguments
   SampleConfig config;
   const CommandLineParseResult parse_result = ParseCommandLine(argc, argv, config);
@@ -412,5 +412,18 @@ int main(int argc, char* argv[]) try {
 } catch (const std::exception& error) {
   std::fprintf(stderr, "PC Sampling sample failed: %s\n", error.what());
   CleanupAfterProfilingFailure();
+  return EXIT_FAILURE;
+}
+
+int main(int argc, char* argv[]) {
+  try {
+    return RunSample(argc, argv);
+  } catch (const sycl::exception& e) {
+    std::fprintf(stderr, "Error: SYCL exception: %s\n", e.what());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "Error: exception: %s\n", e.what());
+  } catch (...) {
+    std::fputs("Error: unknown exception\n", stderr);
+  }
   return EXIT_FAILURE;
 }
