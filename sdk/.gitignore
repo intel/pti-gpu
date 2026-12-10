@@ -19,3 +19,10 @@ out/
 drop_raw/
 
 dist/
+
+# fuzzing
+crash-*
+leak-*
+oom-*
+timeout-*
+slow-unit-*

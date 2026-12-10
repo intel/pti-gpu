@@ -1459,7 +1459,7 @@ if(TARGET libld_origin_test)
       LABELS "libload")
 endif()
 
-if(PTI_FUZZ)
+if(PTI_BUILD_FUZZ)
   add_subdirectory(fuzz)
 endif()
 

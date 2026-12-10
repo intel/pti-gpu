@@ -316,6 +316,11 @@ struct PtiViewRecordHandler {
     // If buffer is null, or if buffer does not have space for at least one record of the largest
     if (buffer.IsNull()) {
       RequestNewBuffer(buffer);
+      if (buffer.IsNull()) {
+        SPDLOG_ERROR("Buffer request callback returned no buffer. Record of size {} bytes dropped.",
+                     sizeof(T));
+        return;
+      }
     }
 
     if (buffer.FreeBytes() >= sizeof(T)) {
@@ -324,7 +329,7 @@ struct PtiViewRecordHandler {
       // This should never happen since we ensure the buffer can at least fit the largest record,
       // but just in case.
       SPDLOG_ERROR(
-          "Record of size {} bytes is large to fit in the buffer of size {} bytes. Record "
+          "Record of size {} bytes is too large to fit in the buffer of size {} bytes. Record "
           "dropped.",
           sizeof(T), buffer.FreeBytes());
     }
@@ -910,7 +915,7 @@ struct PtiViewRecordHandler {
       std::lock_guard<std::mutex> cb_lock(get_new_buffer_mtx_);
       get_new_buffer_(&raw_buffer, &buffer_size);
     }
-    buffer.Refresh(raw_buffer, buffer_size);
+    buffer.Refresh(raw_buffer, raw_buffer ? buffer_size : 0);
   }
 
   inline void DeliverBuffer(pti::view::utilities::ViewBuffer buffer) {

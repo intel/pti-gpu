@@ -848,6 +848,18 @@ class MainZeFixtureTest : public ::testing::TestWithParam<std::tuple<bool, bool,
     buffer_size_atleast_largest_record = (*buf_size) >= sizeof(pti_view_record_memory_copy_type);
   }
 
+  static void NullBufferWithSizeRequested(unsigned char** buf, size_t* buf_size) {
+    if (requested_buffer_calls == 0) {
+      // On first request - provide a buffer.
+      BufferRequested(buf, buf_size);
+      return;
+    }
+    requested_buffer_calls += 1;
+    rejected_buffer_calls += 1;
+    *buf = nullptr;
+    *buf_size = pti::test::utils::SizeOfLargestViewRecord();
+  }
+
   int RunGemm(bool with_polling = false, bool include_sycl_runtime = false,
               bool include_zecalls = false, bool include_gpu_kernels = true, bool add_sycl = false,
               bool include_synch = false) {
@@ -1036,6 +1048,16 @@ TEST_F(MainZeFixtureTest, NegTestNullBufferSize) {
             pti_result::PTI_ERROR_BAD_ARGUMENT);
   EXPECT_EQ(RunGemm(), 0);
   ASSERT_EQ(rejected_buffer_calls, 1 * repeat_count);
+}
+
+// Regression test for a fuzzer crash: PTI wrote records into the null buffer.
+TEST_F(MainZeFixtureTest, NullBufferWithSizeDropsRecords) {
+  ASSERT_EQ(ptiViewSetCallbacks(NullBufferWithSizeRequested, BufferCompleted),
+            pti_result::PTI_SUCCESS);
+  EXPECT_EQ(RunGemm(), 0);
+  EXPECT_GT(rejected_buffer_calls, static_cast<size_t>(0));
+  // Rejected registrations in later tests fall back to the current callbacks.
+  EXPECT_EQ(ptiViewSetCallbacks(BufferRequested, BufferCompleted), pti_result::PTI_SUCCESS);
 }
 
 TEST_F(MainZeFixtureTest, TestCLImmediateSynch) {

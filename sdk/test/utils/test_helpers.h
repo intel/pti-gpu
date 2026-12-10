@@ -104,6 +104,8 @@ inline std::ostream& operator<<(std::ostream& out, pti_view_kind view_kind) {
 
 namespace pti::test::utils {
 
+constexpr static inline int kSkipReturnCode = 77;
+
 template <typename... T>
 constexpr std::size_t ValidateTimestamps(T... args) {
   using TimestampType = std::common_type_t<T...>;
@@ -348,6 +350,21 @@ inline std::vector<unsigned char> CreateFullBuffer() {
       }(),
       ...);
   return result_vec;
+}
+
+inline void SetEnvIfUnset(const char* name, const char* value) {
+#if defined(_WIN32)
+  std::size_t size = 0;
+  if (getenv_s(&size, nullptr, 0, name) == 0 && size > 0) {
+    return;
+  }
+  const auto status = _putenv_s(name, value);
+#else
+  const auto status = setenv(name, value, /*overwrite=*/0);
+#endif
+  if (status != 0) {
+    std::abort();
+  }
 }
 }  // namespace pti::test::utils
 
