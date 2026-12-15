@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <sycl/sycl.hpp>
 #include <thread>
@@ -18,13 +19,14 @@ constexpr auto kMaxQueueId = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);
 constexpr uint32_t kThreadCount = 5;
 constexpr auto kAValue = 0.128f;
 
-bool queue_id_kernel_records = false;
-bool queue_id_memcpy_records = false;
-bool queue_id_memfill_records = false;
+// Written by the buffer-completed callback, which PTI runs on its own thread
+std::atomic<bool> queue_id_kernel_records = false;
+std::atomic<bool> queue_id_memcpy_records = false;
+std::atomic<bool> queue_id_memfill_records = false;
 std::set<uint64_t> mt_q_ids;
 auto queue_id_k1 = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);
-uint64_t queue_id_k2 = 0;
-auto queue_id = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);
+auto queue_id_k2 = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);
+std::atomic<uint64_t> queue_id = static_cast<uint64_t>(PTI_INVALID_QUEUE_ID);  // last kernel record
 bool use_same_q = false;
 bool use_same_kernel = false;
 [[maybe_unused]] bool use_stacked_q = false;
@@ -108,7 +110,7 @@ static void BufferCompleted(unsigned char *buf, size_t buf_size, size_t used_byt
           queue_id_kernel_records = true;
         }
         queue_id = rec->_sycl_queue_id;
-        mt_q_ids.insert(queue_id);
+        mt_q_ids.insert(rec->_sycl_queue_id);
         break;
       }
       default: {
@@ -392,6 +394,15 @@ int RunSyclQueueIdMtTests(bool use_immediate_command_list, bool stacked_q = fals
   return exit_code;
 }
 
+// The queue ID of the last kernel record. PTI delivers the records asynchronously (each buffer here
+// holds 1 record), so flush first: the kernel is complete, and the flush delivers its record.
+// The read resets the ID: if the next kernel record is missing, the next read returns
+// PTI_INVALID_QUEUE_ID and not the ID of the previous kernel.
+uint64_t LastKernelQueueId() {
+  EXPECT_EQ(ptiFlushAllViews(), pti_result::PTI_SUCCESS);
+  return queue_id.exchange(static_cast<uint64_t>(PTI_INVALID_QUEUE_ID));
+}
+
 int RunSyclQueueIdTests(bool use_immediate_command_lists, bool use_same_q = false,
                         bool use_same_kernel = false, bool templated_run = false,
                         bool use_stacked_q = false) {
@@ -434,51 +445,51 @@ int RunSyclQueueIdTests(bool use_immediate_command_lists, bool use_same_q = fals
       if (use_same_q && use_same_kernel) {
         // same kernel, same Q
         InitKernelA(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernelA(queues[1], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (use_same_q && !use_same_kernel) {  // Do not use KernelA or queue2 in below paths
         // different kernel, same Q
         InitKernelB(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernelC(queues[1], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (!use_same_q &&
                  use_same_kernel) {  // Do not use KernelA/B/C or queue2/3 in below paths
         // same kernel, different Q
         InitKernelD(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernelD(queues[2], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (!use_same_q &&
                  !use_same_kernel) {  // Do not use KernelA/B/C/D or queue2/3/4/5 in below paths
         // different kernel, different Q
         InitKernelE(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernelF(queues[2], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       }
     } else {
       if (use_same_q && use_same_kernel) {
         InitKernel<uint32_t>(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernel<uint32_t>(queues[1], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (!use_same_q && use_same_kernel) {
         InitKernel<uint64_t>(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernel<uint64_t>(queues[2], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (!use_same_q && !use_same_kernel) {
         InitKernel<double>(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernel<float>(queues[2], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       } else if (use_same_q && !use_same_kernel) {
         InitKernel<char>(queues[1], a, size);
-        queue_id_k1 = queue_id;
+        queue_id_k1 = LastKernelQueueId();
         InitKernel<uint8_t>(queues[1], a, size);
-        queue_id_k2 = queue_id;
+        queue_id_k2 = LastKernelQueueId();
       }
     }
     StopTracing();
@@ -507,7 +518,7 @@ class SyclQueueIdFixtureTest : public ::testing::TestWithParam<bool> {
     queue_id_memfill_records = false;
     mt_q_ids.clear();
     queue_id_k1 = PTI_INVALID_QUEUE_ID;
-    queue_id_k2 = 0;
+    queue_id_k2 = PTI_INVALID_QUEUE_ID;
     queue_id = PTI_INVALID_QUEUE_ID;
     use_immediate_command_lists_ = GetParam();
   }
@@ -526,7 +537,7 @@ TEST_P(SyclQueueIdFixtureTest, SameQSameKernelSameQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = true, use_same_kernel = true,
                       templated_run = false);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_EQ(queue_id_k1, queue_id_k2);
 }
 
@@ -535,7 +546,7 @@ TEST_P(SyclQueueIdFixtureTest, SameQDifferentKernelSameQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = true, use_same_kernel = false,
                       templated_run = false);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_EQ(queue_id_k1, queue_id_k2);
 }
 
@@ -545,7 +556,7 @@ TEST_P(SyclQueueIdFixtureTest, DifferentQSameKernelDifferentQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = false, use_same_kernel = true,
                       templated_run = false);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_NE(queue_id_k1, queue_id_k2);
 }
 
@@ -554,7 +565,7 @@ TEST_P(SyclQueueIdFixtureTest, DifferentQDifferentKernelDifferentQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = false, use_same_kernel = false,
                       templated_run = false);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_NE(queue_id_k1, queue_id_k2);
 }
 #endif
@@ -564,7 +575,7 @@ TEST_P(SyclQueueIdFixtureTest, SameQSameTemplatedKernelSameQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = true, use_same_kernel = true,
                       templated_run = true);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_EQ(queue_id_k1, queue_id_k2);
 }
 
@@ -576,7 +587,7 @@ TEST_P(SyclQueueIdFixtureTest, SameQDifferentTemplatedKernelSameQID) {
 #if __INTEL_LLVM_COMPILER >= 20240101 || __LIBSYCL_MAJOR_VERSION >= 8
   ASSERT_NE(queue_id_k1, (kMaxQueueId - 1));
 #endif
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_EQ(queue_id_k1, queue_id_k2);
 }
 
@@ -586,7 +597,7 @@ TEST_P(SyclQueueIdFixtureTest, DifferentQSameTemplatedKernelDifferentQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = false, use_same_kernel = true,
                       templated_run = true);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_NE(queue_id_k1, queue_id_k2);
 }
 
@@ -595,7 +606,7 @@ TEST_P(SyclQueueIdFixtureTest, DifferentQDifferentTemplatedKernelDifferentQID) {
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = false, use_same_kernel = false,
                       templated_run = true);
   ASSERT_NE(queue_id_k1, kMaxQueueId);
-  ASSERT_NE(queue_id_k2, 0ULL);
+  ASSERT_NE(queue_id_k2, kMaxQueueId);
   ASSERT_NE(queue_id_k1, queue_id_k2);
 }
 #else
@@ -611,9 +622,9 @@ TEST_P(SyclQueueIdFixtureTest, QueueIDPresentInAllRecords) {
   EXPECT_EQ(ptiViewSetCallbacks(BufferRequested, BufferCompleted), pti_result::PTI_SUCCESS);
   RunSyclQueueIdTests(use_immediate_command_lists_, use_same_q = false, use_same_kernel = false,
                       templated_run = false);
-  ASSERT_EQ(queue_id_kernel_records, true);
-  ASSERT_EQ(queue_id_memcpy_records, true);
-  ASSERT_EQ(queue_id_memfill_records, true);
+  ASSERT_TRUE(queue_id_kernel_records.load());
+  ASSERT_TRUE(queue_id_memcpy_records.load());
+  ASSERT_TRUE(queue_id_memfill_records.load());
 }
 
 #if __INTEL_LLVM_COMPILER >= 20240101 || __LIBSYCL_MAJOR_VERSION >= 8
