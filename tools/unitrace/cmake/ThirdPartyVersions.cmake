@@ -38,7 +38,7 @@ set(UNITRACE_MIN_IGC_VERSION 2.26.0)          # installed IGC/IGA headers
 # --- compute-runtime (NEO) headers -- https://github.com/intel/compute-runtime
 # Level Zero driver extensions and OpenCL tracing headers (no installed package
 # provides them; UNITRACE_COMPUTE_RUNTIME_SRC_DIR can point to a source tree).
-set(COMPUTE_RUNTIME_COMMIT "050536ff3b6f830199ec99cff8ffcac3d804c40a")  # release 26.31.39395.14
+set(COMPUTE_RUNTIME_COMMIT "c050b1c91475a304edb80c856de896d20adf46d1")
 
 # --- OpenCL headers -- https://github.com/KhronosGroup/OpenCL-Headers --------
 set(OPENCL_HEADERS_COMMIT "dcd5bede6859d26833cd85f0d6bbcee7382dc9b3")
