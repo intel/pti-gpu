@@ -790,7 +790,7 @@ ptiViewGetNextRecord(uint8_t* buffer, size_t valid_bytes,
  *
  * PTI_VIEW_EXTERNAL_CORRELATION records are generated together with API records: each one links
  * the ID to the _correlation_id of a reported PTI_VIEW_SYCL_API, PTI_VIEW_RUNTIME_API or
- * PTI_VIEW_DRIVER_API record, and the GPU records of that call have the same _correlation_id.
+ * PTI_VIEW_DRIVER_API record, which links to GPU records as described in @ref pti_correlation_ids.
  * Enable at least one of these API views. With only GPU views and PTI_VIEW_EXTERNAL_CORRELATION
  * enabled, no external correlation records are generated; the push and pop calls still return
  * PTI_SUCCESS.
