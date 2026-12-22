@@ -230,7 +230,13 @@ ptiMetricsGetMetricsProperties(pti_metrics_group_handle_t metrics_group_handle,
 typedef struct _pti_metrics_group_collection_params_t {
   size_t _struct_size;                            //!< [in] Size of the pti_metrics_group_collection_params_t struct used for backwards compatibility
   pti_metrics_group_handle_t _group_handle;       //!< [in] Metric group handle.
-  uint32_t _sampling_interval;                    //!< [in] Set the sampling interval in nsec.
+  uint32_t _sampling_interval;                    //!< [in] Requested sampling interval in nsec; 0 selects the default
+                                                  //!<      of 1 ms. The GPU Observation Architecture samples at a power-of-2
+                                                  //!<      number of ticks of its dedicated timer, so the real interval is
+                                                  //!<      usually shorter (on Intel Arc B-series, down to about half) and can
+                                                  //!<      be up to about 1% longer. The exact value depends on the hardware
+                                                  //!<      and the driver. Use the "GpuTime" metric for the real length of
+                                                  //!<      each sample.
                                                   //!<      This field is applicable for PTI_METRIC_GROUP_TYPE_TIME_BASED metrics groups only.
   uint64_t _time_aggr_window;                     //!< [in] Unused, ignored.
 } pti_metrics_group_collection_params_t;
@@ -335,11 +341,12 @@ ptiMetricsStopCollection(pti_device_handle_t device_handle);
  * started: samples taken up to about 10 ms after a change can still be in the previous clock.
  * A timestamp of 0 means that PTI could not convert the sample time to the user clock, for example
  * when no device/host time synchronization succeeded after the last start or resume.
- * The driver can change the requested sampling period to the nearest supported value, and the
- * samples cover the collection only approximately: the first sample starts within about one
- * sampling period of the moment ptiMetricsStartCollection returns, and the last one can end up to
- * three sampling periods before ptiMetricsStopCollection is called. See the "Sample time" section
- * of the documentation.
+ * The driver can change the requested sampling period to a supported value, usually shorter
+ * (down to about half) and up to about 1% longer, depending on the hardware and the driver; see
+ * _sampling_interval. The samples cover the collection only approximately: the first sample
+ * starts within about one sampling period of the moment ptiMetricsStartCollection returns, and the
+ * last one can end up to three sampling periods before ptiMetricsStopCollection is called. See the
+ * "Sample time" section of the documentation.
  *
  * @param[in] device_handle                 Device handle
  * @param[in] metrics_group_handle          Metric Group handle

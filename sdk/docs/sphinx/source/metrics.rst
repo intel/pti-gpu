@@ -111,9 +111,34 @@ the last sample before the pause.
 
 Use ``GpuTime``, not the requested ``_sampling_interval``, as the length of a sample:
 
-* The driver can change the requested period to the nearest supported value. On an Intel Arc
-  B-series GPU it rounds down, to about half of the requested period at most: 1 ms gives samples of
-  853.3 microseconds, 5 ms gives 3.41 ms and 10 ms gives 6.83 ms.
+* The GPU collects time-based samples with its Observation Architecture (OA) unit, which uses a
+  dedicated timer. The OA unit can sample only at periods of a power of 2 of the ticks of this
+  timer, so the driver changes the requested period to a supported value. For example, on an Intel
+  Arc B-series GPU (a 19.2 MHz timer, 1 tick = 52.08 ns), the driver takes about the largest power
+  of 2 that is not more than the requested period: the real period is 2^n / 19.2 MHz, usually
+  between about half of the request and the request. It can also be up to about 1% longer than the
+  request. The exact rounding depends on the hardware and the driver.
+
+  Example on an Intel Arc B-series GPU (measured on an Intel Arc B580):
+
+  ================  =========================  ====================
+  Requested period  Timer ticks used           Real sample length
+  ================  =========================  ====================
+  50 microseconds   2^9 = 512                  26.67 microseconds
+  100 microseconds  2^10 = 1,024               53.33 microseconds
+  1 ms              2^14 = 16,384              853.3 microseconds
+  5 ms              2^16 = 65,536              3.413 ms
+  10 ms             2^17 = 131,072             6.827 ms
+  ================  =========================  ====================
+
+  So a request of 10 ms gives about 1.46 times more samples than expected. On other GPUs, the
+  dedicated timer can have another frequency; ``GpuTime`` always gives the real length of each
+  sample.
+
+  A period of 0 selects the default of 1 ms (853.3 microseconds on an Intel Arc B-series GPU). On
+  an Intel Arc B-series GPU, a period shorter than 2 timer ticks (about 104 ns) makes
+  ``ptiMetricsStartCollection`` fail with ``PTI_ERROR_DRIVER``, and periods of a few microseconds
+  or less can lose samples.
 * A sample can be shorter than the period, for example when the device writes an extra report at a
   context switch. It still starts where the previous sample ends.
 
