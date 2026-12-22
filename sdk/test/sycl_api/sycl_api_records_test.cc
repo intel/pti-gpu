@@ -12,7 +12,30 @@
 // and memory copy views, then checks the links between the levels (correlation IDs).
 // PrintsAllRecords prints all records in time order. The tests skip with no Level Zero GPU.
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 #include "sycl_api_records_fixture.h"
+
+namespace {
+
+// The ID of the calling thread, as PTI reports it in _thread_id
+uint32_t OsThreadId() {
+#if defined(_WIN32)
+  return static_cast<uint32_t>(GetCurrentThreadId());
+#else
+  return static_cast<uint32_t>(syscall(SYS_gettid));
+#endif
+}
+
+}  // namespace
 
 TEST_F(SyclApiRecordsTest, PrintsAllRecords) {
   PrintTrace();
@@ -43,6 +66,23 @@ TEST_F(SyclApiRecordsTest, CopySharesCorrelationIdWithItsUrCall) {
   ASSERT_FALSE(ur_copy.empty()) << "no RUNTIME_API urEnqueueUSMMemcpy record";
   EXPECT_TRUE(Intersect(ur_copy, copies))
       << "UR copy IDs " << Join(ur_copy) << ", copy IDs " << Join(copies);
+}
+
+// PTI-590: the Unified Runtime record of sycl::malloc_device (urUSMDeviceAlloc, a memory call that
+// appends no GPU operation) has the ID of the thread that made the call, and no API record has
+// thread ID 0. SetUp ran the workload on this thread.
+TEST_F(SyclApiRecordsTest, UsmAllocRecordHasTheCallerThreadId) {
+  const uint32_t this_thread = OsThreadId();
+  size_t device_allocs = 0;
+  for (const auto& rec : trace_) {
+    if (rec.kind != PTI_VIEW_RUNTIME_API && rec.kind != PTI_VIEW_DRIVER_API) continue;
+    EXPECT_NE(rec.thread_id, 0u) << KindName(rec.kind) << " " << rec.name;
+    if (rec.kind == PTI_VIEW_RUNTIME_API && rec.name == "urUSMDeviceAlloc") {
+      ++device_allocs;
+      EXPECT_EQ(rec.thread_id, this_thread) << "urUSMDeviceAlloc of sycl::malloc_device";
+    }
+  }
+  EXPECT_GE(device_allocs, 1u) << "no RUNTIME_API urUSMDeviceAlloc record";
 }
 
 TEST_F(SyclApiRecordsTest, WaitCallsAreReported) {

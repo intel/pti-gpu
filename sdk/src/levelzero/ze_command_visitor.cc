@@ -118,7 +118,6 @@ inline void GetSyclCollectorData(ZeKernelCommand* command) {
   }
   if constexpr (CommandType == KernelCommandType::kKernel) {
     sycl_data_kview.kid_ = command->kernel_id;
-    sycl_data_kview.tid_ = command->tid;
     command->sycl_node_id_ = sycl_data_kview.sycl_node_id_;
     command->sycl_queue_id_ = sycl_data_kview.sycl_queue_id_;
     command->sycl_invocation_id_ = sycl_data_kview.sycl_invocation_id_;
@@ -128,7 +127,6 @@ inline void GetSyclCollectorData(ZeKernelCommand* command) {
     command->source_line_number_ = sycl_data_kview.source_line_number_;
   } else if constexpr (CommandType == KernelCommandType::kMemory) {
     sycl_data_mview.kid_ = command->kernel_id;
-    sycl_data_mview.tid_ = command->tid;
     command->sycl_node_id_ = sycl_data_mview.sycl_node_id_;
     command->sycl_invocation_id_ = sycl_data_mview.sycl_invocation_id_;
     command->sycl_task_begin_time_ = sycl_data_mview.sycl_task_begin_time_;

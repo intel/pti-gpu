@@ -338,7 +338,6 @@ class SyclCollector {
       runtime_rec.kid_ = sycl_data_kview.kid_;
     } else if (api_type == ApiType::kMemory) {
       runtime_rec.kid_ = sycl_data_mview.kid_;
-      runtime_rec.tid_ = sycl_data_mview.tid_;
     }
     if (args->ret_data) {
       runtime_rec.result_ = *static_cast<uint32_t*>(args->ret_data);
@@ -360,9 +359,7 @@ class SyclCollector {
       // Reset state
       runtime_rec.kid_ = 0;
       sycl_data_kview.kid_ = 0;
-      sycl_data_kview.tid_ = 0;
       sycl_data_mview.kid_ = 0;
-      sycl_data_mview.tid_ = 0;
     }
   }
 
@@ -733,9 +730,7 @@ class XptiStreamRegistrationHandler {
         // Resetting the correlation ID state is particularly important for correlation_id fields
         // correctness
         sycl_data_kview.kid_ = 0;
-        sycl_data_kview.tid_ = 0;
         sycl_data_mview.kid_ = 0;
-        sycl_data_mview.tid_ = 0;
         api_frames.Clear();
       }
     }

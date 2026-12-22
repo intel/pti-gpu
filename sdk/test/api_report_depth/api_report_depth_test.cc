@@ -420,8 +420,7 @@ TEST_F(ApiReportDepthTest, ExternalCorrelation) {
     }
     ASSERT_NE(app_thread, 0u);
     for (const auto& rec : trace_) {
-      // (thread 0: a record that has no thread ID, for example urUSMDeviceAlloc)
-      if (IsApiKind(rec.kind) && (rec.thread_id == app_thread || rec.thread_id == 0)) {
+      if (IsApiKind(rec.kind) && rec.thread_id == app_thread) {
         api_ids.insert(rec.correlation_id);
       }
     }

@@ -2373,12 +2373,10 @@ class ZeCollector {
       command->sycl_task_begin_time_ = std::exchange(sycl_data_kview.sycl_task_begin_time_, 0);
       command->sycl_enqk_begin_time_ = std::exchange(sycl_data_kview.sycl_enqk_begin_time_, 0);
       sycl_data_kview.kid_ = command->kernel_id;
-      sycl_data_kview.tid_ = command->tid;
       command->source_file_name_ = sycl_data_kview.source_file_name_;
       command->source_line_number_ = sycl_data_kview.source_line_number_;
     } else if (command->props.type == KernelCommandType::kMemory) {
       sycl_data_mview.kid_ = command->kernel_id;
-      sycl_data_mview.tid_ = command->tid;
       command->sycl_node_id_ = std::exchange(sycl_data_mview.sycl_node_id_, 0);
       command->sycl_invocation_id_ = std::exchange(sycl_data_mview.sycl_invocation_id_, 0);
       command->sycl_task_begin_time_ = std::exchange(sycl_data_mview.sycl_task_begin_time_, 0);
