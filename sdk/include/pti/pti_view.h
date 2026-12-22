@@ -783,6 +783,18 @@ ptiViewGetNextRecord(uint8_t* buffer, size_t valid_bytes,
 /**
  * @brief Pushes ExternalCorrelationId kind and id for generation of external correlation records
  *
+ * The ID applies only to the calling thread: each thread has its own stack of IDs for each
+ * external_kind, and the ID on top of the stack labels the API calls that the thread makes. GPU
+ * work submitted by another thread does not get the ID, so push it on the thread that submits the
+ * work.
+ *
+ * PTI_VIEW_EXTERNAL_CORRELATION records are generated together with API records: each one links
+ * the ID to the _correlation_id of a reported PTI_VIEW_SYCL_API, PTI_VIEW_RUNTIME_API or
+ * PTI_VIEW_DRIVER_API record, and the GPU records of that call have the same _correlation_id.
+ * Enable at least one of these API views. With only GPU views and PTI_VIEW_EXTERNAL_CORRELATION
+ * enabled, no external correlation records are generated; the push and pop calls still return
+ * PTI_SUCCESS.
+ *
  * @param external_kind
  * @param external_id
  * @return pti_result
@@ -793,9 +805,14 @@ ptiViewPushExternalCorrelationId(pti_view_external_kind external_kind, uint64_t 
 /**
  * @brief Pops ExternalCorrelationId kind and id for generation of external correlation records
  *
+ * Pops from the stack of the calling thread (see ptiViewPushExternalCorrelationId()), so call it
+ * on the thread that pushed the ID.
+ *
  * @param external_kind
  * @param p_external_id
  * @return pti_result
+ * - PTI_SUCCESS
+ * - PTI_ERROR_EXTERNAL_ID_QUEUE_EMPTY if the calling thread has no ID of external_kind pushed
  */
 pti_result PTI_EXPORT
 ptiViewPopExternalCorrelationId(pti_view_external_kind external_kind, uint64_t* p_external_id);
