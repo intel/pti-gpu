@@ -79,13 +79,14 @@ class ScopedWindowsEnvironmentVariable {
     }
   }
 
-  ~ScopedWindowsEnvironmentVariable() {
-    EXPECT_NE(SetEnvironmentVariableW(name_, saved_value_ ? saved_value_->c_str() : nullptr),
-              FALSE);
-  }
+  ~ScopedWindowsEnvironmentVariable() noexcept { (void)Restore(); }
 
   ScopedWindowsEnvironmentVariable(const ScopedWindowsEnvironmentVariable&) = delete;
   ScopedWindowsEnvironmentVariable& operator=(const ScopedWindowsEnvironmentVariable&) = delete;
+
+  BOOL Restore() const noexcept {
+    return SetEnvironmentVariableW(name_, saved_value_ ? saved_value_->c_str() : nullptr);
+  }
 
  private:
   const wchar_t* name_;
@@ -304,6 +305,9 @@ TEST(PcSamplingBasicTest, TempRawDataFileIsExclusiveAndDeletedOnClose) {
   const DWORD attributes_error = GetLastError();
   EXPECT_EQ(attributes, INVALID_FILE_ATTRIBUTES);
   EXPECT_EQ(attributes_error, static_cast<DWORD>(ERROR_FILE_NOT_FOUND));
+
+  EXPECT_NE(system_temp.Restore(), FALSE);
+  EXPECT_NE(tmp.Restore(), FALSE);
 }
 #endif
 
@@ -362,8 +366,15 @@ TEST(PcSamplingBasicTest, TempRawDataFileRejectsReadsAfterWriteFailure) {
   pti::pc_sampling::TempRawDataFile raw_data;
   int file_descriptor = -1;
   ASSERT_NO_FATAL_FAILURE(OpenTempAndGetDescriptor(raw_data, file_descriptor));
+  if (file_descriptor < 0) {
+    ADD_FAILURE() << "Failed to obtain temporary raw data file descriptor";
+    return;
+  }
   const int full_device = open("/dev/full", O_WRONLY | O_CLOEXEC);
-  ASSERT_GE(full_device, 0);
+  if (full_device < 0) {
+    ADD_FAILURE() << "Failed to open /dev/full";
+    return;
+  }
   const int result = dup3(full_device, file_descriptor, O_CLOEXEC);
   close(full_device);
   ASSERT_EQ(result, file_descriptor);
