@@ -817,8 +817,15 @@ TEST_F(PcSamplingTest, DistinctKernelsEachExposeStallReasonData) {
   ASSERT_EQ(
       ptiPcSamplingGetObservedKernelHandles(handle, device, kernel_handles.data(), &kernel_count),
       PTI_SUCCESS);
+  ASSERT_EQ(kernel_count, 2u);
+  ASSERT_NE(kernel_handles[0], kernel_handles[1]);
 
-  for (uint64_t kernel_handle : kernel_handles) {
+  struct KernelSamples {
+    std::vector<uint64_t> offsets;
+    std::vector<uint64_t> samples;
+  };
+  const auto read_kernel = [&](uint64_t kernel_handle, KernelSamples& data) {
+    SCOPED_TRACE(kernel_handle);
     pti_pc_sampling_kernel_info_t kernel_info{};
     kernel_info._struct_size = sizeof(kernel_info);
     std::vector<uint64_t> kernel_aggregated_samples(reason_count, 0);
@@ -828,10 +835,36 @@ TEST_F(PcSamplingTest, DistinctKernelsEachExposeStallReasonData) {
               PTI_SUCCESS);
     ASSERT_EQ(kernel_info._reason_count, reason_count);
     EXPECT_NE(kernel_info._kernel_name, nullptr);
-    EXPECT_GT(kernel_info._instructions_with_samples_count, 0u);
+    const size_t instruction_count = kernel_info._instructions_with_samples_count;
+    ASSERT_GT(instruction_count, 0u);
     EXPECT_TRUE(std::any_of(kernel_aggregated_samples.begin(), kernel_aggregated_samples.end(),
                             [](uint64_t value) { return value != 0; }));
-  }
+
+    std::vector<pti_pc_sampling_instruction_t> instructions(instruction_count);
+    data.samples.resize(instruction_count * reason_count);
+    ASSERT_EQ(ptiPcSamplingGetSamplesPerInstruction(handle, device, kernel_handle,
+                                                    instructions.data(), instructions.size(),
+                                                    data.samples.data(), data.samples.size()),
+              PTI_SUCCESS);
+
+    // Compare the file-backed samples with the independent in-memory totals.
+    std::vector<uint64_t> totals(reason_count, 0);
+    for (size_t i = 0; i < instruction_count; ++i) {
+      data.offsets.push_back(instructions[i]._instruction_offset);
+      for (size_t j = 0; j < reason_count; ++j) {
+        totals[j] += data.samples[i * reason_count + j];
+      }
+    }
+    EXPECT_EQ(totals, kernel_aggregated_samples);
+  };
+
+  // Read the first kernel again after accessing a different range in the same file.
+  KernelSamples first, second, reread;
+  ASSERT_NO_FATAL_FAILURE(read_kernel(kernel_handles[0], first));
+  ASSERT_NO_FATAL_FAILURE(read_kernel(kernel_handles[1], second));
+  ASSERT_NO_FATAL_FAILURE(read_kernel(kernel_handles[0], reread));
+  EXPECT_EQ(reread.offsets, first.offsets);
+  EXPECT_EQ(reread.samples, first.samples);
 
   EXPECT_EQ(ptiPcSamplingDisable(handle), PTI_SUCCESS);
 }

@@ -62,6 +62,7 @@ pti_result PtiPcSamplingDataCollector::Start(uint32_t sampling_period_ns) {
       return PTI_ERROR_INTERNAL;
     }
     if (!raw_data_.OpenTemp()) {
+      SPDLOG_ERROR("{}: failed to open temporary file for raw PC sampling data", __FUNCTION__);
       cleanup_start_failure();
       return PTI_ERROR_INTERNAL;
     }

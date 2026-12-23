@@ -203,45 +203,43 @@ void AggregateDecodedReports(size_t ip_metric_index, size_t reason_count,
 }
 
 bool PersistKernelSamplesFile(const PendingKernelAggregate& pending_kernel, size_t reason_count,
+                              pti::utils::TempFile* samples_file,
                               KernelAggregate* kernel_aggregate) {
-  if (kernel_aggregate == nullptr || !kernel_aggregate->samples_file.OpenTemp()) {
-    return false;
-  }
-
   if (reason_count != 0 && pending_kernel.instruction_offsets.size() >
                                ((std::numeric_limits<size_t>::max)() / reason_count)) {
-    kernel_aggregate->samples_file.Reset();
     return false;
   }
-
+  if (pending_kernel.instruction_offsets.size() >
+          (std::numeric_limits<size_t>::max)() / sizeof(uint64_t) ||
+      pending_kernel.flattened_samples.size() >
+          (std::numeric_limits<size_t>::max)() / sizeof(uint64_t)) {
+    return false;
+  }
+  kernel_aggregate->samples_offset = samples_file->size();
   const size_t offsets_bytes = pending_kernel.instruction_offsets.size() * sizeof(uint64_t);
   if (offsets_bytes != 0 &&
-      !kernel_aggregate->samples_file.Append(
-          reinterpret_cast<const uint8_t*>(pending_kernel.instruction_offsets.data()),
-          offsets_bytes)) {
-    kernel_aggregate->samples_file.Reset();
+      !samples_file->Append(pending_kernel.instruction_offsets.data(), offsets_bytes)) {
     return false;
   }
 
   const size_t samples_bytes = pending_kernel.flattened_samples.size() * sizeof(uint64_t);
   if (samples_bytes != 0 &&
-      !kernel_aggregate->samples_file.Append(
-          reinterpret_cast<const uint8_t*>(pending_kernel.flattened_samples.data()),
-          samples_bytes)) {
-    kernel_aggregate->samples_file.Reset();
+      !samples_file->Append(pending_kernel.flattened_samples.data(), samples_bytes)) {
     return false;
   }
-
-  if (!kernel_aggregate->samples_file.Finalize()) {
-    kernel_aggregate->samples_file.Reset();
-    return false;
-  }
-
+  kernel_aggregate->samples_size = samples_file->size() - kernel_aggregate->samples_offset;
   return true;
 }
 
 pti_result PersistAggregates(const PendingKernelMap& pending_kernels, size_t reason_count,
                              DeviceAggregate* device_aggregate) {
+  if (pending_kernels.empty()) {
+    return PTI_SUCCESS;
+  }
+  if (!device_aggregate->samples_file.OpenTemp()) {
+    SPDLOG_ERROR("{}: failed to open temporary file for aggregate samples", __FUNCTION__);
+    return PTI_ERROR_INTERNAL;
+  }
   for (const auto& [kernel_handle, pending_kernel] : pending_kernels) {
     KernelAggregate kernel_aggregate;
     kernel_aggregate.kernel_handle = pending_kernel.kernel_handle;
@@ -250,15 +248,21 @@ pti_result PersistAggregates(const PendingKernelMap& pending_kernels, size_t rea
     kernel_aggregate.instruction_count = pending_kernel.instruction_offsets.size();
     kernel_aggregate.aggregated_samples = pending_kernel.aggregated_samples;
 
-    if (!PersistKernelSamplesFile(pending_kernel, reason_count, &kernel_aggregate)) {
+    if (!PersistKernelSamplesFile(pending_kernel, reason_count, &device_aggregate->samples_file,
+                                  &kernel_aggregate)) {
       SPDLOG_ERROR("{}: failed to persist aggregate for kernel handle {:#x}", __FUNCTION__,
                    kernel_handle);
+      device_aggregate->Clear();
       return PTI_ERROR_INTERNAL;
     }
 
     device_aggregate->kernels.emplace(kernel_handle, std::move(kernel_aggregate));
   }
 
+  if (!device_aggregate->samples_file.Finalize()) {
+    device_aggregate->Clear();
+    return PTI_ERROR_INTERNAL;
+  }
   return PTI_SUCCESS;
 }
 
@@ -291,6 +295,11 @@ pti_result AggregateCollectedData(pti_device_handle_t device,
                __FUNCTION__, static_cast<const void*>(device), raw_data_size,
                static_cast<const void*>(metric_group), reason_count + 1, reason_count);
 
+  if (!raw_data_file.IsReadable()) {
+    SPDLOG_ERROR("{}: raw PC sampling data file is unreadable for device {}", __FUNCTION__,
+                 static_cast<const void*>(device));
+    return PTI_ERROR_INTERNAL;
+  }
   if (metric_group == nullptr || raw_data_size == 0) {
     return PTI_SUCCESS;
   }

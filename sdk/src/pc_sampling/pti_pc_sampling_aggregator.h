@@ -27,7 +27,8 @@ struct KernelAggregate {
   size_t reason_count = 0;                  /**< Number of persisted stall reasons */
   size_t instruction_count = 0;             /**< Number of persisted instructions */
   std::vector<uint64_t> aggregated_samples; /**< In-memory aggregated samples per stall reason */
-  TempRawDataFile samples_file;             /**< Instruction offsets + flattened sample rows */
+  size_t samples_offset = 0;                /**< Start of this kernel's data in samples_file */
+  size_t samples_size = 0;                  /**< Bytes belonging to this kernel */
 };
 
 /**
@@ -36,10 +37,12 @@ struct KernelAggregate {
 struct DeviceAggregate {
   pti_pc_sampling_device_status_t status{};              /**< Device-level totals */
   std::unordered_map<uint64_t, KernelAggregate> kernels; /**< kernel_handle -> aggregate */
+  pti::utils::TempFile samples_file;                     /**< All kernel instruction data */
 
   void Clear() {
     status = pti_pc_sampling_device_status_t{};
     kernels.clear();
+    samples_file.Reset();
   }
 };
 

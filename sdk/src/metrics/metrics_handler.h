@@ -90,15 +90,12 @@ struct pti_metrics_device_descriptor_t {
   ze_pci_ext_properties_t pci_properties_;
   std::unique_ptr<std::thread> profiling_thread_ = nullptr;
 
-  std::string metric_file_name_ = "";
-  std::ofstream metric_file_stream_;
+  pti::utils::TempFile metric_file_;
   bool stall_sampling_ = false;
 
   // Per-device data
   std::vector<uint8_t> metric_data_ = {};
   uint8_t capture_count_ = 0;
-  uint64_t raw_data_written_ = 0;  // bytes of raw data written to the metric file
-
   mutable std::mutex file_access_mutex_;  // Protects file operations during GetCalculatedData
 
   // Recorded by the stream profiling thread to convert sample timestamps to the user clock
@@ -137,8 +134,6 @@ class PtiMetricsProfiler {
       device_descriptors_;
   mutable std::once_flag device_descriptors_initialized_;
 
-  // temporary directory name where raw data is saved to disc
-  std::string data_dir_name_;
   // spdlogger for user specific log file
   std::shared_ptr<spdlog::logger> user_logger_;
   // condition variable for the profiling thread to wait for the profiling state to change
@@ -159,13 +154,6 @@ class PtiMetricsProfiler {
 
   PtiMetricsProfiler(pti_device_handle_t device_handle,
                      pti_metrics_group_handle_t metrics_group_handle) {
-    auto data_dir = utils::CreateTempDirectory();
-
-    PTI_ASSERT(pti::utils::filesystem::exists(data_dir));
-    SPDLOG_DEBUG("Temp dir {}", data_dir.string());
-
-    data_dir_name_ = data_dir.generic_string();
-
     bool enable_logging = (utils::GetEnv("PTI_LogToFile") == "1");
     std::string log_filename = enable_logging ? utils::GetEnv("PTI_LogFileName") : "";
     SPDLOG_INFO("Metrics profiler logging is {}. Log file name: {}",
@@ -195,9 +183,6 @@ class PtiMetricsProfiler {
 
       // Stopping runaway collections in case stop was not called
       for (auto it = device_descriptors_.begin(); it != device_descriptors_.end(); ++it) {
-        // close the data file
-        it->second->metric_file_stream_.close();
-
         if (it->second->parent_device_ != nullptr) {
           // subdevice
           continue;
@@ -213,12 +198,10 @@ class PtiMetricsProfiler {
             it->second->profiling_thread_->join();
           }
           it->second->profiling_thread_.reset();
-          it->second->metric_file_stream_.close();
         }
       }
       device_descriptors_.clear();
       user_logger_.reset();
-      pti::utils::filesystem::remove_all(data_dir_name_);
     } catch (...) {
       // A destructor must not throw
     }
@@ -339,7 +322,11 @@ class PtiMetricsProfiler {
       it->second->profiling_thread_->join();
       SPDLOG_DEBUG("Stopping profiling for device: {}", static_cast<const void *>(it->first));
       it->second->profiling_thread_.reset();
-      it->second->metric_file_stream_.close();
+      if (!it->second->metric_file_.Finalize()) {
+        SPDLOG_ERROR("Failed to finalize raw metric data for device: {}",
+                     static_cast<const void *>(it->first));
+        return PTI_ERROR_INTERNAL;
+      }
     }
     return PTI_SUCCESS;
   }
@@ -452,12 +439,6 @@ class PtiMetricsProfiler {
         desc->profiling_thread_.reset();
         desc->profiling_state_.store(ptiMetricProfilerState::PROFILER_DISABLED,
                                      std::memory_order_release);
-
-        desc->metric_file_name_ =
-            data_dir_name_ + "/." + group_name + "." + std::to_string(utils::GetPid()) + ".t";
-
-        desc->metric_file_stream_ = std::ofstream(
-            desc->metric_file_name_, std::ios::out | std::ios::trunc | std::ios::binary);
 
         device_descriptors_[device] = std::move(desc);
 
@@ -584,14 +565,9 @@ class PtiMetricsProfiler {
     // no data was captured from the hw buffer
     if (!desc->metric_data_.empty() &&
         (immediate_save_to_disc || desc->capture_count_ > kMaxDataCaptureCount || data_size == 0)) {
-      if (desc->metric_file_stream_.is_open()) {
-        desc->metric_file_stream_.write(reinterpret_cast<char *>(desc->metric_data_.data()),
-                                        desc->metric_data_.size());
-        desc->raw_data_written_ += desc->metric_data_.size();
-        if (immediate_save_to_disc) {
-          desc->metric_file_stream_
-              .flush();  // Explicit flush only when immediate save is requested
-        }
+      if (!desc->metric_file_.HasFailed() &&
+          !desc->metric_file_.Append(desc->metric_data_.data(), desc->metric_data_.size())) {
+        SPDLOG_ERROR("Failed to write raw metric data");
       }
       desc->metric_data_.clear();
       desc->capture_count_ = 0;
@@ -647,7 +623,10 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
         return PTI_ERROR_METRICS_COLLECTION_ALREADY_PAUSED;
       }
 
-      ResetCollectionData(*it->second);
+      if (!ResetCollectionData(*it->second)) {
+        SPDLOG_ERROR("Failed to create temporary metric data file");
+        return PTI_ERROR_INTERNAL;
+      }
 
       // Reset initialization flag before launching thread
       {
@@ -661,6 +640,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
       // Wait for thread initialization and check result
       pti_result result = WaitForProfilingThreadInitialization(it->second);
       if (result != PTI_SUCCESS) {
+        std::lock_guard<std::mutex> file_lock(it->second->file_access_mutex_);
+        it->second->metric_file_.Reset();
         return result;
       }
     }
@@ -677,8 +658,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
     if (result != PTI_SUCCESS) {
       return result;
     }
-    ComputeMetrics(metrics_group_handle, metrics_values_buffer, metrics_values_count);
-    return PTI_SUCCESS;
+    return ComputeMetrics(metrics_group_handle, metrics_values_buffer, metrics_values_count);
   }
 
  private:
@@ -725,19 +705,19 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
   }
 
   // A collection started again after a stop replaces the data of the previous one: its raw data
-  // and sync points are not mixed with the new ones. StopProfiling closes the metric file.
-  static void ResetCollectionData(pti_metrics_device_descriptor_t &desc) {
+  // and sync points are not mixed with the new ones.
+  static bool ResetCollectionData(pti_metrics_device_descriptor_t &desc) {
+    bool opened = false;
     {
       std::lock_guard<std::mutex> lock(desc.file_access_mutex_);
-      desc.metric_file_stream_ =
-          std::ofstream(desc.metric_file_name_, std::ios::out | std::ios::trunc | std::ios::binary);
-      desc.raw_data_written_ = 0;
+      opened = desc.metric_file_.OpenTemp();
       desc.metric_data_.clear();
       desc.capture_count_ = 0;
     }
     std::lock_guard<std::mutex> lock(desc.time_sync_mutex_);
     desc.time_sync_points_.clear();
     desc.time_sync_point_failed_ = false;
+    return opened;
   }
 
   // The times of a sync point may not be read: the points around it convert the samples, only
@@ -747,7 +727,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
                                pti::metrics::TimeSyncPointKind kind) {
     pti::metrics::TimeSyncPoint point;
     // Raw data captured so far, written to the metric file or still to be written
-    point.raw_data_offset = desc.raw_data_written_ + desc.metric_data_.size();
+    point.raw_data_offset = desc.metric_file_.size() + desc.metric_data_.size();
     point.kind = kind;
     const ze_result_t status = GetSyncTimestamps(desc, point.host_time, point.metric_time);
     if (status != ZE_RESULT_SUCCESS) {
@@ -772,8 +752,8 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
     pti::metrics::AppendTimeSyncPoint(desc.time_sync_points_, point, MetricTimerSpan(desc));
   }
 
-  void ComputeMetrics(pti_metrics_group_handle_t metrics_group_handle,
-                      pti_value_t *metrics_values_buffer, uint32_t *metrics_values_count) {
+  pti_result ComputeMetrics(pti_metrics_group_handle_t metrics_group_handle,
+                            pti_value_t *metrics_values_buffer, uint32_t *metrics_values_count) {
     PTI_ASSERT(metrics_values_count != nullptr);
     // Option 1: user wants metrics values count
     if (metrics_values_buffer == nullptr) {
@@ -786,7 +766,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
       if (it == device_descriptors_.end() || it->second->metrics_group_ != metrics_group_handle) {
         SPDLOG_TRACE("Could not find device and metric group");
         SPDLOG_TRACE("Unable to calculate required data buffer size");
-        return;
+        return PTI_SUCCESS;
       }
 
       // Synchronize access to the per-device metric file stream to prevent races
@@ -794,19 +774,13 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
       // read metrics for the same device.
       std::lock_guard<std::mutex> file_lock(it->second->file_access_mutex_);
 
-      std::ifstream inf =
-          std::ifstream(it->second->metric_file_name_, std::ios::in | std::ios::binary);
-      PTI_ASSERT(inf.is_open());
-      inf.seekg(0, inf.end);
-      std::streamsize stream_file_size = inf.tellg();
-      PTI_ASSERT(stream_file_size >= 0);
-      size_t file_size = static_cast<size_t>(stream_file_size);
-
-      inf.seekg(0, inf.beg);  // rewind
-      std::vector<uint8_t> raw_metrics(file_size);
-
-      inf.read(reinterpret_cast<char *>(raw_metrics.data()), file_size);
-      auto raw_size = static_cast<size_t>(inf.gcount());
+      std::vector<uint8_t> raw_metrics;
+      if (!it->second->metric_file_.IsUnopened() &&
+          !it->second->metric_file_.ReadAll(&raw_metrics)) {
+        SPDLOG_ERROR("Failed to read raw metric data");
+        return PTI_ERROR_INTERNAL;
+      }
+      const size_t raw_size = raw_metrics.size();
       *metrics_values_count = 0;
       // The profiling thread is stopped, so the lock is not contended
       std::lock_guard<std::mutex> time_sync_lock(it->second->time_sync_mutex_);
@@ -828,8 +802,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
 
         *metrics_values_count += total_values_count;
       }
-      inf.close();
-      return;
+      return PTI_SUCCESS;
     }
 
     // Option 2: user wants the buffer filled.
@@ -848,7 +821,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
       if (it->second->metrics_group_ != metrics_group_handle) {
         SPDLOG_DEBUG("Could not find device and metric group");
         SPDLOG_DEBUG("Unable to calculate process collected data");
-        return;
+        return PTI_SUCCESS;
       }
 
       // Note: EU Stall sampling data is not logged in json format
@@ -909,17 +882,12 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
               static_cast<const void *>(it->second->device_));
         }
 
-        // open input file stream where metrics data is saved
-        std::ifstream inf =
-            std::ifstream(it->second->metric_file_name_, std::ios::in | std::ios::binary);
-        PTI_ASSERT(inf.is_open());
-        inf.seekg(0, inf.end);
-        std::streamsize stream_file_size = inf.tellg();
-        PTI_ASSERT(stream_file_size >= 0);
-        size_t file_size = static_cast<size_t>(stream_file_size);
-
-        inf.seekg(0, inf.beg);  // rewind
-        std::vector<uint8_t> raw_metrics(file_size);
+        std::vector<uint8_t> raw_metrics;
+        if (!it->second->metric_file_.IsUnopened() &&
+            !it->second->metric_file_.ReadAll(&raw_metrics)) {
+          SPDLOG_ERROR("Failed to read raw metric data");
+          return PTI_ERROR_INTERNAL;
+        }
 
         user_logger_->info("{\n\t\"displayTimeUnit\": \"us\",\n\t\"traceEvents\": [");
 
@@ -928,8 +896,7 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
         uint32_t buffer_idx = 0;
         // Processed per streamer period: the reports of a period come from another streamer, and
         // the open sync point of the period places its samples on the right timer wraparound.
-        inf.read(reinterpret_cast<char *>(raw_metrics.data()), file_size);
-        const auto raw_data_size = static_cast<size_t>(inf.gcount());
+        const size_t raw_data_size = raw_metrics.size();
         for (const auto &period :
              pti::metrics::GetStreamerPeriods(time_sync_points, raw_data_size)) {
           time_converter.BeginStreamerPeriod(period.open_point);
@@ -1063,12 +1030,12 @@ class PtiStreamMetricsProfiler : public PtiMetricsProfiler {
             }
           }
         }
-        inf.close();
         user_logger_->info("\n\t]\n}\n");
         user_logger_->flush();
         // break;  // TODO: only one device for now
       }
     }
+    return PTI_SUCCESS;
   }
 
   void CaptureRawMetrics(zet_metric_streamer_handle_t streamer, uint8_t *storage, size_t ssize,

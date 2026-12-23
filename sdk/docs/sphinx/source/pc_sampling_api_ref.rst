@@ -54,6 +54,12 @@ API setting (or the default size) is used.
    ``ptiPcSamplingEnable`` → ``ptiPcSamplingConfigure`` (optional) → ``ptiPcSamplingStartCollection``
    → ``ptiPcSamplingStopCollection``.
 
+.. note::
+   **Threading.** Callers must serialize PC sampling API calls that use the same
+   collection handle, including result queries after ``ptiPcSamplingStopCollection``.
+   Calls may run on different threads. Let each call finish before starting
+   another call on the same handle, including ``ptiPcSamplingDisable``.
+
 Collection Control Functions
 ============================
 
@@ -74,6 +80,9 @@ Cleanup Functions
 =================
 
 * :ref:`ptiPcSamplingDisable <ptiPcSamplingDisable>` - Free all resources
+
+For temporary file locations, permissions, and cleanup, see
+:ref:`temporary-profiling-files`.
 
 Structures
 ==========

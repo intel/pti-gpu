@@ -1069,6 +1069,9 @@ inline pti_result FillSamplesPerInstruction(const pti_pc_sampling_handle_t handl
 
   const size_t persisted_instruction_count = kernel_aggregate->instruction_count;
   const size_t reason_count = kernel_aggregate->reason_count;
+  if (persisted_instruction_count > (std::numeric_limits<size_t>::max)() / sizeof(uint64_t)) {
+    return PTI_ERROR_INTERNAL;
+  }
   const size_t offsets_bytes = persisted_instruction_count * sizeof(uint64_t);
   if (reason_count != 0 &&
       persisted_instruction_count > ((std::numeric_limits<size_t>::max)() / reason_count)) {
@@ -1078,9 +1081,15 @@ inline pti_result FillSamplesPerInstruction(const pti_pc_sampling_handle_t handl
   }
 
   const size_t sample_count = persisted_instruction_count * reason_count;
+  if (sample_count > ((std::numeric_limits<size_t>::max)() - offsets_bytes) / sizeof(uint64_t)) {
+    return PTI_ERROR_INTERNAL;
+  }
   const size_t samples_bytes = sample_count * sizeof(uint64_t);
   const size_t expected_size = offsets_bytes + samples_bytes;
-  if (expected_size != kernel_aggregate->samples_file.size()) {
+  const auto& samples_file = handle->device_aggregate_.samples_file;
+  const size_t samples_offset = kernel_aggregate->samples_offset;
+  if (expected_size != kernel_aggregate->samples_size || samples_offset > samples_file.size() ||
+      expected_size > samples_file.size() - samples_offset) {
     SPDLOG_ERROR("{}: kernel samples file size is invalid for kernel handle {:#x}", __FUNCTION__,
                  kernel_aggregate->kernel_handle);
     return PTI_ERROR_INTERNAL;
@@ -1090,8 +1099,8 @@ inline pti_result FillSamplesPerInstruction(const pti_pc_sampling_handle_t handl
       (std::min)(instruction_buffer_count, persisted_instruction_count);
   std::vector<uint64_t> instruction_offsets(instruction_count);
   if (instruction_count != 0 &&
-      !kernel_aggregate->samples_file.ReadRange(0, instruction_count * sizeof(uint64_t),
-                                                instruction_offsets.data())) {
+      !samples_file.ReadRange(samples_offset, instruction_count * sizeof(uint64_t),
+                              instruction_offsets.data())) {
     SPDLOG_ERROR("{}: failed to read instruction offsets for kernel handle {:#x}", __FUNCTION__,
                  kernel_aggregate->kernel_handle);
     return PTI_ERROR_INTERNAL;
@@ -1105,8 +1114,8 @@ inline pti_result FillSamplesPerInstruction(const pti_pc_sampling_handle_t handl
   const size_t returned_sample_count = instruction_count * reason_count;
   const size_t copied_sample_count = (std::min)(samples_buffer_count, returned_sample_count);
   if (copied_sample_count != 0 &&
-      !kernel_aggregate->samples_file.ReadRange(
-          offsets_bytes, copied_sample_count * sizeof(*samples_buffer), samples_buffer)) {
+      !samples_file.ReadRange(samples_offset + offsets_bytes,
+                              copied_sample_count * sizeof(*samples_buffer), samples_buffer)) {
     SPDLOG_ERROR("{}: failed to read instruction samples for kernel handle {:#x}", __FUNCTION__,
                  kernel_aggregate->kernel_handle);
     return PTI_ERROR_INTERNAL;

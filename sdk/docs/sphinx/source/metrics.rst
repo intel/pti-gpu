@@ -21,6 +21,23 @@ The API includes:
 * **Structures** - Device properties, metric properties, and collection parameters
 * **Enumerators** - Metric group types, metric types, and value types
 
+.. _temporary-profiling-files:
+
+Temporary profiling files
+-------------------------
+
+PTI temporarily stores raw streaming metric reports, raw PC sampling reports,
+and per-instruction stall counts and offsets. PTI retains the files for readback
+until the collection data is released.
+
+On Linux, PTI uses the system-selected temporary directory, usually ``/tmp``.
+In secure-execution mode, PTI uses ``/tmp``. Files have owner-only permissions.
+PTI prefers anonymous files and otherwise unlinks the file before writing
+profiling data. NFS may retain a hidden entry until the file closes.
+
+On Windows, PTI uses the Windows temporary directory, opens the file for
+exclusive access, and deletes it when the handle closes.
+
 ----
 
 Detailed API Documentation

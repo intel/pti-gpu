@@ -12,6 +12,9 @@
 #define PTI_UTILS_UTILS_H_
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 
 #include <chrono>
@@ -210,19 +213,6 @@ inline std::shared_ptr<spdlog::logger> GetLogStream(bool enable_logging = false,
     std::cerr << "Failed to initialize log file: " << exception.what() << std::endl;
   }
   return logger;
-}
-
-inline pti::utils::filesystem::path CreateTempDirectory() {
-  auto tmp_dir = pti::utils::filesystem::temp_directory_path();
-  std::random_device rand_dev;    // uniformly-distributed integer random number generator
-  std::mt19937 prng(rand_dev());  // pseudorandom number generator
-  std::uniform_int_distribution<uint64_t> rand_num(0);  // random number
-  pti::utils::filesystem::path path;
-  std::string dir_name = "pti_" + std::to_string(rand_num(prng));
-  path = tmp_dir / dir_name;
-  pti::utils::filesystem::create_directory(path);
-
-  return path;
 }
 
 inline std::string GetFilePath(std::string_view filename) {

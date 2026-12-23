@@ -47,6 +47,12 @@ extern "C" {
  * Cleanup:
  *  13. Call ptiPcSamplingDisable to free all PTI-owned resources
  *
+ * @par Threading
+ * Callers must serialize PC sampling API calls that use the same collection
+ * handle, including result queries after ptiPcSamplingStopCollection. Calls may
+ * run on different threads. Let each call finish before starting another call
+ * on the same handle, including ptiPcSamplingDisable.
+ *
  * Device support:
  *   - Only one device is sampled per collection handle. With no configuration (or devices == NULL)
  *     PTI picks the first device that supports PC sampling, in Level Zero enumeration order;
