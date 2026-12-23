@@ -1134,13 +1134,41 @@ class ZeCollector {
   }
 
   constexpr uint64_t ComputeDuration(uint64_t start, uint64_t end, uint64_t freq, uint64_t mask) {
-    uint64_t duration = 0;
-    if (start <= end) {
-      duration = (end - start) * static_cast<uint64_t>(NSEC_IN_SEC) / freq;
-    } else {  // Timer Overflow
-      duration = ((mask + 1ULL) + end - start) * static_cast<uint64_t>(NSEC_IN_SEC) / freq;
+    return CPUGPUTimeInterpolationHelper::DurationNs(start, end, mask, freq);
+  }
+
+  // A skew beyond the sync interval is more than the drift between syncs: the device timer runs
+  // slower than the host (as on a simulator, where the sync call itself takes tens of ms, so the
+  // extrapolation from the anchor overshoots by far more than the interval) or the clocks are
+  // broken. Its records then start at
+  // their submit, so say so once per device; the per-record message is compiled out of release
+  // builds.
+  void WarnOnceOfLargeSkew(ze_device_handle_t device, uint64_t device_start, uint64_t device_sync,
+                           uint64_t device_mask, uint64_t device_freq) {
+    // The caller holds lock_. The state lives outside the descriptor, which InstrumentGraph
+    // copies without lock_.
+    if (std::find(large_skew_reported_.begin(), large_skew_reported_.end(), device) !=
+        large_skew_reported_.end()) {
+      return;
     }
-    return duration;
+    const auto it = device_descriptors_.find(device);
+    if (it == device_descriptors_.end()) {
+      return;
+    }
+    const uint64_t skew_ns =
+        CPUGPUTimeInterpolationHelper::SkewNs(device_start, device_sync, device_mask, device_freq);
+    const uint64_t sync_delta = it->second.device_sync_delta != 0
+                                    ? it->second.device_sync_delta
+                                    : CPUGPUTimeInterpolationHelper::kSyncDeltaDefault;
+    if (skew_ns <= sync_delta) {
+      return;
+    }
+    large_skew_reported_.push_back(device);
+    SPDLOG_WARN(
+        "Device {} timer runs behind the host clock (skew of {} ticks): its GPU records start at "
+        "their submit, and their start times are approximate",
+        static_cast<const void*>(device),
+        utils::AposFormat((device_sync - device_start) & device_mask));
   }
 
   inline void GetHostTime(const ZeKernelCommand* command, const ze_kernel_timestamp_result_t& ts,
@@ -1176,13 +1204,16 @@ class ZeCollector {
     //  there)
     uint64_t raw_device_time = 0;
     uint64_t raw_submit_time = 0;
+    uint64_t api_start_time = 0;
 
     if (batched_execution) {
       raw_device_time = batched_execution->submit_time_device;
       raw_submit_time = batched_execution->submit_time_host;
+      api_start_time = batched_execution->api_start_host;
     } else {
       raw_device_time = command->submit_time_device_;
       raw_submit_time = command->submit_time;
+      api_start_time = command->api_start_time;
     }
 
     uint64_t device_submit_time = (raw_device_time & device_mask);
@@ -1193,36 +1224,27 @@ class ZeCollector {
 
       // time_shift calculated in GPU scale between sync point and GPU command start,
       // then it recalculated to CPU timescale units
-      uint64_t time_shift = 0;
-
-      // TODO - investigate more and submit bug to driver
-      if (device_start <= device_submit_time && device_mask == 0xFFFFFFFFFFFFFFFFULL &&  // 64 bits
-          device_submit_time - device_start < CPUGPUTimeInterpolationHelper::kThresholdForMissync) {
-        SPDLOG_DEBUG("In {} detected suspicious case, device_start: {}, device_submit_time: {}",
+      const auto shift = CPUGPUTimeInterpolationHelper::ShiftFromSyncPoint(
+          device_start, device_submit_time, device_mask, device_freq);
+      if (shift.skew) {
+        SPDLOG_DEBUG("In {} detected sync skew case, device_start: {}, device_submit_time: {}",
                      __func__, utils::AposFormat(device_start),
                      utils::AposFormat(device_submit_time));
-        // to avoid negative time_shift and wrong start/end times in CPU timescale
-        if (device_start > 2) {
-          device_submit_time = device_start - 2;
-        }
+        WarnOnceOfLargeSkew(command->device, device_start, device_submit_time, device_mask,
+                            device_freq);
       }
-
-      if (device_start > device_submit_time) {
-        time_shift = (device_start - device_submit_time) * NSEC_IN_SEC / device_freq;
-      } else {
-        // overflow
-        SPDLOG_DEBUG("In {} detected overflow case, device_start: {}, device_submit_time: {}",
-                     __func__, utils::AposFormat(device_start),
-                     utils::AposFormat(device_submit_time));
-        time_shift =
-            (device_mask - device_submit_time + 1 + device_start) * NSEC_IN_SEC / device_freq;
-      }
+      uint64_t time_shift = shift.ns;
 
       // GPU command duration recalculated to CPU time scale units
       uint64_t duration = ComputeDuration(device_start, device_end, device_freq, device_mask);
 
       // here GPU command start and end (on GPU) are calculated in CPU timescale
       start = raw_submit_time + time_shift;
+      if (shift.skew) {
+        // The sync point is taken before the submitting call starts, so a command started at it
+        // would start before that call.
+        start = (std::max)(start, api_start_time);
+      }
       end = start + duration;
     } else {
       // This processes the case when for some reason a profiling event was not ready (not signaled)
@@ -1778,8 +1800,10 @@ class ZeCollector {
     return;
   }
 
+  // api_start_time: when the submitting call started, after its sync point (see GetHostTime).
   void PostSubmitKernelCommands(ze_command_list_handle_t* command_lists,
-                                uint32_t command_list_count, std::vector<uint64_t>* kids) {
+                                uint32_t command_list_count, std::vector<uint64_t>* kids,
+                                uint64_t api_start_time) {
     for (uint32_t i = 0; i < command_list_count; ++i) {
       ze_command_list_handle_t clist = command_lists[i];
       PTI_ASSERT(clist != nullptr);
@@ -1797,6 +1821,7 @@ class ZeCollector {
         if (kids) {
           kids->push_back(command->kernel_id);
         }
+        command->api_start_time = api_start_time;
         submitted_commands_.push_back(*it);
       }
     }
@@ -2364,6 +2389,9 @@ class ZeCollector {
     command->tid = PidTidInfo::Get().tid;
     uint64_t host_timestamp = ze_instance_data.timestamp_host;
     command->append_time = host_timestamp;
+    // Exit callbacks run after the call's start time is set, and the loader does not trace the
+    // Level Zero calls made inside a callback, so nothing has overwritten it.
+    command->api_start_time = ze_instance_data.start_time_host;
     command->device_timer_frequency_ = device_descriptors_[command->device].device_timer_frequency;
     command->device_timer_mask_ = device_descriptors_[command->device].device_timer_mask;
     if (command->props.type == KernelCommandType::kKernel) {
@@ -3298,6 +3326,7 @@ class ZeCollector {
       ze_command_queue_execute_command_lists_params_t* params, ze_result_t result,
       void* global_data, void** instance_data, std::vector<uint64_t>* kids) {
     SPDLOG_TRACE("In {}, result: {}", __FUNCTION__, static_cast<uint32_t>(result));
+    const uint64_t api_start_time = ze_instance_data.start_time_host;
 
     // Restore the original command list array (if we swapped it on enter) so
     // downstream tracking uses the user's handles.
@@ -3313,7 +3342,8 @@ class ZeCollector {
       if (command_list_count != 0) {
         ze_command_list_handle_t* command_lists = *params->pphCommandLists;
         if (command_lists != nullptr) {
-          collector->PostSubmitKernelCommands(command_lists, command_list_count, kids);
+          collector->PostSubmitKernelCommands(command_lists, command_list_count, kids,
+                                              api_start_time);
         }
       }
     }
@@ -3679,7 +3709,8 @@ class ZeCollector {
       auto* collector = static_cast<ZeCollector*>(global_data);
       uint32_t command_list_count = *params->pnumCommandLists;
       if (command_list_count != 0 && *params->pphCommandLists != nullptr) {
-        collector->PostSubmitKernelCommands(*params->pphCommandLists, command_list_count, nullptr);
+        collector->PostSubmitKernelCommands(*params->pphCommandLists, command_list_count, nullptr,
+                                            ze_instance_data.start_time_host);
       }
     }
     delete[] swapped_lists;
@@ -3958,6 +3989,7 @@ class ZeCollector {
                                               ze_result_t result, void* global_data,
                                               void** instance_data) {
     SPDLOG_TRACE("In {}, result: {:x}", __FUNCTION__, static_cast<uint32_t>(result));
+    const uint64_t api_start_time = ze_instance_data.start_time_host;
     auto* const graph_append_data = static_cast<ZeGraphAppendInstanceData*>(*instance_data);
     if (!graph_append_data) {
       return;
@@ -3997,6 +4029,7 @@ class ZeCollector {
               graph_append_data->submit_time_device,
               graph_append_data->graph_correlation_id,
               graph_data->graph_info->execution.graph_commands,
+              api_start_time,
           }));
     }
   }
@@ -4023,6 +4056,8 @@ class ZeCollector {
   OnZeApiCallsFinishCallback fcallback_ = nullptr;
   void* callback_data_ = nullptr;
   std::mutex lock_;
+  // Devices whose large sync skew was reported; guarded by lock_. A handful at most.
+  std::vector<ze_device_handle_t> large_skew_reported_;
 
 #include <tracing.gen>  // Auto-generated callbacks
 

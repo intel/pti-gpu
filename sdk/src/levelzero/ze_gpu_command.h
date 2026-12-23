@@ -85,6 +85,7 @@ struct ZeKernelCommand {
   ze_fence_handle_t fence;
   uint64_t submit_time = 0;          // in ns
   uint64_t submit_time_device_ = 0;  // in ticks
+  uint64_t api_start_time = 0;       // in ns, when the Level Zero call that submitted it started
   uint32_t tid = 0;
   uint64_t sycl_node_id_ = 0;
   uint64_t sycl_queue_id_ =
@@ -135,6 +136,7 @@ struct ZeBatchedExecution {
   uint64_t submit_time_device = 0;
   uint64_t graph_correlation_id = 0;
   std::vector<std::shared_ptr<ZeKernelCommand>> commands;
+  uint64_t api_start_host = 0;  // when the Level Zero call that submitted it started
 };
 
 struct ZeGraphExecutionInfo {

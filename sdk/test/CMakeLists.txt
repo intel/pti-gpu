@@ -1045,6 +1045,14 @@ target_include_directories(
 
 target_link_libraries(clock_converter_test PUBLIC spdlog::spdlog GTest::gtest_main)
 
+add_executable(ze_timer_helper_test ze_timer_helper_test.cc)
+
+target_include_directories(
+  ze_timer_helper_test
+  PRIVATE "${PROJECT_SOURCE_DIR}/src/levelzero" "${PROJECT_SOURCE_DIR}/src/utils")
+
+target_link_libraries(ze_timer_helper_test PUBLIC GTest::gtest_main PRIVATE LevelZero::headers)
+
 add_executable(subscribers_unit_test subscribers_unit_test.cc)
 
 target_include_directories(
@@ -1161,6 +1169,10 @@ gtest_discover_tests(
   clock_converter_test
   DISCOVERY_TIMEOUT 60
   TEST_LIST CLOCK_CONVERTER_TEST_LIST
+  PROPERTIES LABELS "unit")
+gtest_discover_tests(
+  ze_timer_helper_test
+  DISCOVERY_TIMEOUT 60
   PROPERTIES LABELS "unit")
 gtest_discover_tests(
   view_gpu_local_test
